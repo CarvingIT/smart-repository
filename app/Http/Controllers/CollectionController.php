@@ -952,6 +952,11 @@ use App\UrlSuppression;
 
         $soapSubscriptionKeys = [
             'soap_subscription_enabled',
+            'soap_subscription_pricing_mode',
+            'soap_subscription_plans',
+            'soap_subscription_volume_field_id',
+            'soap_subscription_issue_field_id',
+            'soap_subscription_item_delivery',
             'soap_subscription_application_id',
             'soap_subscription_application_name',
             'soap_subscription_mlc_code',
@@ -971,7 +976,91 @@ use App\UrlSuppression;
         ];
 
         if ($collection->type === 'Members Only') {
-            $col_config['soap_subscription_enabled'] = $request->boolean('soap_subscription_enabled') ? 1 : 0;
+            $rawPlans = $request->input('soap_subscription_plans', []);
+            if (!is_array($rawPlans)) {
+                $rawPlans = [];
+            }
+
+            $normalizedPlans = [];
+            $seenPlanCodes = [];
+            foreach ($rawPlans as $index => $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+
+                $planName = trim((string) ($row['plan_name'] ?? ''));
+                $planCode = trim((string) ($row['plan_code'] ?? ''));
+                $customerType = trim((string) ($row['customer_type'] ?? ''));
+                $amountRaw = $row['amount'] ?? '';
+                $validityRaw = $row['validity_days'] ?? '';
+                $isActive = filter_var($row['active'] ?? false, FILTER_VALIDATE_BOOLEAN);
+
+                $rowNumber = is_numeric($index) ? ((int) $index + 1) : 1;
+
+                if (!in_array($planName, \App\Services\CollectionSubscriptionService::SUPPORTED_PLAN_NAMES, true)) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Invalid plan name.");
+                    return redirect()->back()->withInput();
+                }
+
+                if ($planCode === '' || strlen($planCode) > 64) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Plan code is required (max 64 characters).");
+                    return redirect()->back()->withInput();
+                }
+
+                $codeKey = strtolower($planCode);
+                if (isset($seenPlanCodes[$codeKey])) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Duplicate plan code '{$planCode}'.");
+                    return redirect()->back()->withInput();
+                }
+                $seenPlanCodes[$codeKey] = true;
+
+                if (!in_array($customerType, \App\Services\CollectionSubscriptionService::SUPPORTED_CUSTOMER_TYPES, true)) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Customer type must be Individual or Institutional.");
+                    return redirect()->back()->withInput();
+                }
+
+                if (!is_numeric($amountRaw) || (float) $amountRaw <= 0) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Amount (INR) must be greater than 0.");
+                    return redirect()->back()->withInput();
+                }
+
+                $validityDays = null;
+                $validityTrimmed = trim((string) $validityRaw);
+                if ($planName === 'Life Membership' && $validityTrimmed === '') {
+                    $validityDays = null;
+                } else {
+                    if (!is_numeric($validityRaw) || (int) $validityRaw < 1) {
+                        Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Validity in days must be at least 1.");
+                        return redirect()->back()->withInput();
+                    }
+                    $validityDays = (int) $validityRaw;
+                }
+
+                $normalizedPlans[] = [
+                    'plan_name' => $planName,
+                    'plan_code' => $planCode,
+                    'customer_type' => $customerType,
+                    'amount' => round((float) $amountRaw, 2),
+                    'validity_days' => $validityDays,
+                    'active' => $isActive,
+                ];
+            }
+
+            $soapEnabled = $request->boolean('soap_subscription_enabled') ? 1 : 0;
+            $activePlansCount = count(array_filter($normalizedPlans, function ($plan) {
+                return !empty($plan['active']);
+            }));
+            $pricingMode = $activePlansCount > 0
+                ? \App\Services\CollectionSubscriptionService::PRICING_MODE_PLAN_BASED
+                : \App\Services\CollectionSubscriptionService::PRICING_MODE_FIXED;
+
+            $col_config['soap_subscription_enabled'] = $soapEnabled;
+            $col_config['soap_subscription_pricing_mode'] = $pricingMode;
+            $col_config['soap_subscription_plans'] = $normalizedPlans;
+            $col_config['soap_subscription_volume_field_id'] = trim((string) $request->input('soap_subscription_volume_field_id', ''));
+            $col_config['soap_subscription_issue_field_id'] = trim((string) $request->input('soap_subscription_issue_field_id', ''));
+            $itemDelivery = trim((string) $request->input('soap_subscription_item_delivery', 'read_only'));
+            $col_config['soap_subscription_item_delivery'] = in_array($itemDelivery, ['read_only', 'download'], true) ? $itemDelivery : 'read_only';
             $col_config['soap_subscription_application_id'] = trim((string) $request->input('soap_subscription_application_id', ''));
             $col_config['soap_subscription_application_name'] = trim((string) $request->input('soap_subscription_application_name', ''));
             $col_config['soap_subscription_mlc_code'] = trim((string) $request->input('soap_subscription_mlc_code', ''));
@@ -990,7 +1079,7 @@ use App\UrlSuppression;
             $col_config['soap_subscription_acad_year'] = trim((string) $request->input('soap_subscription_acad_year', ''));
 
             foreach ($soapSubscriptionKeys as $key) {
-                if (!array_key_exists($key, $col_config) || $col_config[$key] === '') {
+                if (!array_key_exists($key, $col_config) || $col_config[$key] === '' || ($key === 'soap_subscription_plans' && empty($col_config[$key]))) {
                     unset($col_config[$key]);
                 }
             }

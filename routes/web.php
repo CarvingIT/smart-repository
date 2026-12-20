@@ -63,6 +63,9 @@ Route::get('/lang', 'CollectionController@selectLanguage');
 Route::get('/collection/{collection_id}', 'CollectionController@collection')->middleware('collection_view');
 Route::get('/collection/{collection_id}/soap-subscription', 'CollectionSoapSubscriptionController@showForm');
 Route::post('/collection/{collection_id}/soap-subscription', 'CollectionSoapSubscriptionController@start');
+Route::get('/collection/{collection_id}/browse-buy', 'CollectionSoapSubscriptionController@showBrowseBuy');
+Route::post('/collection/{collection_id}/browse-buy', 'CollectionSoapSubscriptionController@startBrowseBuy');
+Route::get('/my-purchases', 'CollectionSoapSubscriptionController@myPurchases')->middleware('auth');
 Route::any('/collection/{collection_id}/soap-subscription/reconcile', 'CollectionSoapSubscriptionController@reconcile');
 
 // Global SPPU Gateway Endpoints (Only one SPPU Email Registration required for all collections)

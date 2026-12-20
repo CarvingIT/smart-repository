@@ -37,6 +37,121 @@ $(document).ready(function() {
 	});
 });
   </script>
+<script>
+$(document).ready(function() {
+	var $plansBody = $('#soap-plans-tbody');
+
+	function suggestPlanCode(planName, customerType) {
+		var nameMap = {
+			'Life Membership': 'LIFE',
+			'Annual Membership': 'ANNUAL',
+			'Tri-Annual Membership': 'TRIANNUAL',
+			'Single Issue': 'SINGLE',
+			'Back Volume': 'BACKVOL',
+			'Single Article': 'ARTICLE'
+		};
+		var typeMap = {
+			'Individual': 'IND',
+			'Institutional': 'INST'
+		};
+		var prefix = nameMap[planName] || 'PLAN';
+		var suffix = typeMap[customerType] || 'STD';
+		return prefix + '_' + suffix;
+	}
+
+	function nextPlanIndex() {
+		var maxIdx = -1;
+		$plansBody.find('tr.soap-plan-row').each(function() {
+			var idx = parseInt($(this).attr('data-index'), 10);
+			if (!isNaN(idx) && idx > maxIdx) {
+				maxIdx = idx;
+			}
+		});
+		return maxIdx + 1;
+	}
+
+	function buildPlanRow(index) {
+		return '<tr class="soap-plan-row" data-index="' + index + '">' +
+			'<td>' +
+				'<select name="soap_subscription_plans[' + index + '][plan_name]" class="form-control soap-plan-name" required="required">' +
+					'<option value="Life Membership">Life Membership</option>' +
+					'<option value="Annual Membership" selected="selected">Annual Membership</option>' +
+					'<option value="Tri-Annual Membership">Tri-Annual Membership</option>' +
+					'<option value="Single Issue">Single Issue</option>' +
+					'<option value="Back Volume">Back Volume</option>' +
+					'<option value="Single Article">Single Article</option>' +
+				'</select>' +
+			'</td>' +
+			'<td>' +
+				'<input type="text" name="soap_subscription_plans[' + index + '][plan_code]" class="form-control soap-plan-code" value="' + suggestPlanCode('Annual Membership', 'Individual') + '" maxlength="64" required="required" />' +
+			'</td>' +
+			'<td>' +
+				'<select name="soap_subscription_plans[' + index + '][customer_type]" class="form-control soap-plan-customer-type" required="required">' +
+					'<option value="Individual" selected="selected">Individual</option>' +
+					'<option value="Institutional">Institutional</option>' +
+				'</select>' +
+			'</td>' +
+			'<td>' +
+				'<input type="number" step="0.01" min="0.01" name="soap_subscription_plans[' + index + '][amount]" class="form-control" placeholder="e.g. 1000.00" required="required" />' +
+			'</td>' +
+			'<td>' +
+				'<input type="number" min="1" name="soap_subscription_plans[' + index + '][validity_days]" class="form-control soap-plan-validity" value="365" required="required" />' +
+			'</td>' +
+			'<td>' +
+				'<select name="soap_subscription_plans[' + index + '][active]" class="form-control">' +
+					'<option value="1" selected="selected">Active</option>' +
+					'<option value="0">Inactive</option>' +
+				'</select>' +
+			'</td>' +
+			'<td class="text-center">' +
+				'<button type="button" class="btn btn-sm btn-danger remove-soap-plan-btn" title="Remove plan">&times;</button>' +
+			'</td>' +
+		'</tr>';
+	}
+
+	if ($plansBody.length) {
+		$('#add-soap-plan-btn').on('click', function() {
+			var idx = nextPlanIndex();
+			$plansBody.append(buildPlanRow(idx));
+		});
+
+		$plansBody.on('click', '.remove-soap-plan-btn', function() {
+			$(this).closest('tr.soap-plan-row').remove();
+		});
+
+		$plansBody.on('change', '.soap-plan-name, .soap-plan-customer-type', function() {
+			var $row = $(this).closest('tr.soap-plan-row');
+			var planName = $row.find('.soap-plan-name').val();
+			var customerType = $row.find('.soap-plan-customer-type').val();
+			var $codeInput = $row.find('.soap-plan-code');
+			if (!$codeInput.data('user-edited')) {
+				$codeInput.val(suggestPlanCode(planName, customerType));
+			}
+
+			var $validityInput = $row.find('.soap-plan-validity');
+			if (planName === 'Life Membership') {
+				$validityInput.prop('required', false).attr('placeholder', 'Lifetime');
+				if (!$validityInput.data('user-edited')) {
+					$validityInput.val('');
+				}
+			} else {
+				$validityInput.prop('required', true).removeAttr('placeholder');
+				if ($validityInput.val() === '') {
+					$validityInput.val('365');
+				}
+			}
+		});
+
+		$plansBody.on('input', '.soap-plan-validity', function() {
+			$(this).data('user-edited', true);
+		});
+
+		$plansBody.on('input', '.soap-plan-code', function() {
+			$(this).data('user-edited', true);
+		});
+	}
+});
+</script>
 
 @endpush
 
@@ -260,6 +375,11 @@ $(document).ready(function() {
 		</div>
 
 		@if($collection->type === 'Members Only')
+		@php
+			$soapPlans = old('soap_subscription_plans', isset($column_config->soap_subscription_plans) && is_array($column_config->soap_subscription_plans) ? $column_config->soap_subscription_plans : []);
+			$supportedPlanNames = \App\Services\CollectionSubscriptionService::SUPPORTED_PLAN_NAMES;
+			$supportedCustomerTypes = \App\Services\CollectionSubscriptionService::SUPPORTED_CUSTOMER_TYPES;
+		@endphp
 		<h4>{{ __('SOAP based subscription') }}</h4>
 		<div class="form-group row">
 			<div class="col-md-12">
@@ -283,16 +403,106 @@ $(document).ready(function() {
 				<small class="form-text text-muted">{{ __('The MLC Code for this journal, passed as AccountID in the SPPU payment XML (e.g. 411049 for IPQ, 411050 for Paramarsha).') }}</small>
 			</div>
 			<div class="col-md-6" style="margin-top:10px;">
-				<label for="soap_subscription_amount" style="color: black;">{{ __('Amount') }}</label>
-				<input type="text" class="form-control" name="soap_subscription_amount" id="soap_subscription_amount" value="@if(isset($column_config->soap_subscription_amount)){{ $column_config->soap_subscription_amount }}@endif" placeholder="{{ __('e.g. 500.00') }}" />
-			</div>
-			<div class="col-md-6" style="margin-top:10px;">
 				<label for="soap_subscription_process_code" style="color: black;">{{ __('Process code') }}</label>
 				<input type="text" class="form-control" name="soap_subscription_process_code" id="soap_subscription_process_code" value="@if(isset($column_config->soap_subscription_process_code)){{ $column_config->soap_subscription_process_code }}@endif" placeholder="{{ __('e.g. 87') }}" />
 			</div>
-			<div class="col-md-6" style="margin-top:10px;">
-				<label for="soap_subscription_valid_days" style="color: black;">{{ __('Validity in days') }}</label>
-				<input type="number" class="form-control" name="soap_subscription_valid_days" id="soap_subscription_valid_days" value="@if(isset($column_config->soap_subscription_valid_days)){{ $column_config->soap_subscription_valid_days }}@else{{ 365 }}@endif" min="1" />
+			<div id="soap-plan-based-pricing-section" class="col-md-12" style="margin-top:15px;">
+				<div class="d-flex justify-content-between align-items-center mb-2">
+					<h5 style="color: black; font-weight: bold; margin: 0;">{{ __('Subscription Plans (INR)') }}</h5>
+					<button type="button" class="btn btn-sm btn-success" id="add-soap-plan-btn">+ {{ __('Add Plan') }}</button>
+				</div>
+				<small class="form-text text-muted mb-2">{{ __('Configure separate pricing for Individual and Institutional customers. Only Active plans will be shown to subscribers.') }}</small>
+				<div class="table-responsive">
+					<table class="table table-bordered table-sm" style="background: #fff;">
+						<thead>
+							<tr>
+								<th>{{ __('Plan Name') }}</th>
+								<th>{{ __('Plan Code') }}</th>
+								<th>{{ __('Customer Type') }}</th>
+								<th>{{ __('Amount (INR)') }}</th>
+								<th>{{ __('Validity (Days)') }}</th>
+								<th>{{ __('Status') }}</th>
+								<th class="text-center">{{ __('Action') }}</th>
+							</tr>
+						</thead>
+						<tbody id="soap-plans-tbody">
+							@foreach($soapPlans as $idx => $plan)
+								@php
+									$planArr = is_object($plan) ? (array) $plan : (array) $plan;
+									$pName = $planArr['plan_name'] ?? 'Annual Membership';
+									$pCode = $planArr['plan_code'] ?? '';
+									$pType = $planArr['customer_type'] ?? 'Individual';
+									$pAmount = $planArr['amount'] ?? '';
+									$pDays = $planArr['validity_days'] ?? 365;
+									$pActive = !empty($planArr['active']) ? '1' : '0';
+								@endphp
+								<tr class="soap-plan-row" data-index="{{ $idx }}">
+									<td>
+										<select name="soap_subscription_plans[{{ $idx }}][plan_name]" class="form-control soap-plan-name" required="required">
+											@foreach($supportedPlanNames as $supportedName)
+												<option value="{{ $supportedName }}" @if($pName === $supportedName) selected="selected" @endif>{{ $supportedName }}</option>
+											@endforeach
+										</select>
+									</td>
+									<td>
+										<input type="text" name="soap_subscription_plans[{{ $idx }}][plan_code]" class="form-control soap-plan-code" value="{{ $pCode }}" maxlength="64" required="required" />
+									</td>
+									<td>
+										<select name="soap_subscription_plans[{{ $idx }}][customer_type]" class="form-control soap-plan-customer-type" required="required">
+											@foreach($supportedCustomerTypes as $supportedType)
+												<option value="{{ $supportedType }}" @if($pType === $supportedType) selected="selected" @endif>{{ $supportedType }}</option>
+											@endforeach
+										</select>
+									</td>
+									<td>
+										<input type="number" step="0.01" min="0.01" name="soap_subscription_plans[{{ $idx }}][amount]" class="form-control" value="{{ $pAmount }}" required="required" />
+									</td>
+									@php
+										$pDays = array_key_exists('validity_days', $planArr) ? $planArr['validity_days'] : 365;
+									@endphp
+									<td>
+										<input type="number" min="1" name="soap_subscription_plans[{{ $idx }}][validity_days]" class="form-control soap-plan-validity" value="{{ $pDays }}" @if($pName === 'Life Membership') placeholder="{{ __('Lifetime') }}" @else required="required" @endif />
+									</td>
+									<td>
+										<select name="soap_subscription_plans[{{ $idx }}][active]" class="form-control">
+											<option value="1" @if($pActive === '1') selected="selected" @endif>{{ __('Active') }}</option>
+											<option value="0" @if($pActive === '0') selected="selected" @endif>{{ __('Inactive') }}</option>
+										</select>
+									</td>
+									<td class="text-center">
+										<button type="button" class="btn btn-sm btn-danger remove-soap-plan-btn" title="Remove plan">&times;</button>
+									</td>
+								</tr>
+							@endforeach
+						</tbody>
+					</table>
+				</div>
+			</div>
+			<div class="col-md-4" style="margin-top:10px;">
+				<label for="soap_subscription_volume_field_id" style="color: black;">{{ __('Volume Metadata Field') }}</label>
+				<select class="form-control" name="soap_subscription_volume_field_id" id="soap_subscription_volume_field_id">
+					<option value="">{{ __('Auto-detect (Volume)') }}</option>
+					@foreach($collection->meta_fields as $metaField)
+						<option value="{{ $metaField->id }}" @if(isset($column_config->soap_subscription_volume_field_id) && (int) $column_config->soap_subscription_volume_field_id === (int) $metaField->id) selected="selected" @endif>{{ $metaField->label }}</option>
+					@endforeach
+				</select>
+			</div>
+			<div class="col-md-4" style="margin-top:10px;">
+				<label for="soap_subscription_issue_field_id" style="color: black;">{{ __('Issue Metadata Field') }}</label>
+				<select class="form-control" name="soap_subscription_issue_field_id" id="soap_subscription_issue_field_id">
+					<option value="">{{ __('Auto-detect (Issue)') }}</option>
+					@foreach($collection->meta_fields as $metaField)
+						<option value="{{ $metaField->id }}" @if(isset($column_config->soap_subscription_issue_field_id) && (int) $column_config->soap_subscription_issue_field_id === (int) $metaField->id) selected="selected" @endif>{{ $metaField->label }}</option>
+					@endforeach
+				</select>
+			</div>
+			<div class="col-md-4" style="margin-top:10px;">
+				<label for="soap_subscription_item_delivery" style="color: black;">{{ __('Item Access Mode') }}</label>
+				@php $itemDelivery = $column_config->soap_subscription_item_delivery ?? 'read_only'; @endphp
+				<select class="form-control" name="soap_subscription_item_delivery" id="soap_subscription_item_delivery">
+					<option value="read_only" @if($itemDelivery !== 'download') selected="selected" @endif>{{ __('Read-Only Online Viewer (No Download)') }}</option>
+					<option value="download" @if($itemDelivery === 'download') selected="selected" @endif>{{ __('Allow Download') }}</option>
+				</select>
 			</div>
 			<div class="col-md-6" style="margin-top:10px;">
 				<label for="soap_subscription_sequence_length" style="color: black;">{{ __('Challan sequence length') }}</label>

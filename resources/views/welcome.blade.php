@@ -201,7 +201,18 @@ function clearSearchBar(){
                   @if(!empty($collection->description))
                     <p class="mb-3" style="text-align:justify;">{{ \Illuminate\Support\Str::limit(strip_tags($collection->description), 180) }}</p>
                   @endif
-                  <a href="/collection/{{ $collection->id }}/soap-subscription" class="btn btn-warning btn-sm">{{ __('Subscribe') }}</a>
+                  @php
+                    $subService = app(\App\Services\CollectionSubscriptionService::class);
+                    $hasItemPlans = collect($subService->activePlans($collection))->contains(function ($plan) {
+                        return in_array($plan['plan_name'], ['Back Volume', 'Single Issue', 'Single Article'], true);
+                    });
+                  @endphp
+                  <div class="d-flex flex-wrap" style="gap: 8px;">
+                    <a href="/collection/{{ $collection->id }}/soap-subscription" class="btn btn-warning btn-sm">{{ __('Subscribe') }}</a>
+                    @if($hasItemPlans)
+                      <a href="/collection/{{ $collection->id }}/browse-buy" class="btn btn-info btn-sm">{{ __('Buy Volumes / Issues / Articles') }}</a>
+                    @endif
+                  </div>
                 </div>
               </div>
             @endforeach

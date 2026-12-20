@@ -26,7 +26,15 @@ class CollectionSubscriptionPaymentCompleted extends Notification
     public function toMail($notifiable)
     {
         $collection = $this->subscription->collection;
-        $validTill = $this->subscription->till_date ? $this->subscription->till_date->format('d-m-Y') : 'N/A';
+        $payload = json_decode($this->subscription->payment_payload ?? '{}', true) ?: [];
+        $isItemPurchase = !empty($payload['purchase_scope']);
+        $isLifetime = array_key_exists('validity_days', $payload) && $payload['validity_days'] === null;
+        $validTill = $this->subscription->till_date
+            ? $this->subscription->till_date->format('d-m-Y')
+            : ($isLifetime ? 'Lifetime' : 'N/A');
+
+        $actionLabel = $isItemPurchase ? 'View My Purchases' : 'Open Collection';
+        $actionUrl = $isItemPurchase ? url('/my-purchases') : url('/collection/' . $collection->id);
 
         return (new MailMessage)
             ->subject('Your subscription payment was received')
@@ -35,7 +43,7 @@ class CollectionSubscriptionPaymentCompleted extends Notification
             ->line('Challan: ' . $this->subscription->challan)
             ->line('Amount: ' . number_format((float) $this->subscription->amount, 2))
             ->line('Access is valid until: ' . $validTill)
-            ->action('Open Collection', url('/collection/' . $collection->id))
+            ->action($actionLabel, $actionUrl)
             ->line('If you did not expect this message, please contact your administrator.');
     }
 }

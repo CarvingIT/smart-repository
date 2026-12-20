@@ -177,6 +177,12 @@ h4{
             cssLink.rel = 'stylesheet';
             cssLink.type = 'text/css';
             iframeDoc.head.appendChild(cssLink);
+            @if(request()->attributes->get('item_read_only'))
+            const roStyle = iframeDoc.createElement('style');
+            roStyle.textContent = '#download, #secondaryDownload, #print, #secondaryPrint, button[data-l10n-id="download"], button[data-l10n-id="print"] { display: none !important; }';
+            iframeDoc.head.appendChild(roStyle);
+            iframeDoc.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+            @endif
         };
     }
 

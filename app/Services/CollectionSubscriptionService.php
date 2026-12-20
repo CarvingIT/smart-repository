@@ -4,9 +4,12 @@ namespace App\Services;
 
 use App\Collection;
 use App\CollectionSubscription;
+use App\Document;
+use App\MetaFieldValue;
 use App\Notifications\CollectionSubscriptionCreated;
 use App\Notifications\CollectionSubscriptionPaymentCompleted;
 use App\Permission;
+use App\Taxonomy;
 use App\User;
 use App\UserPermission;
 use Illuminate\Support\Carbon;
@@ -20,9 +23,564 @@ use Illuminate\Support\Str;
 
 class CollectionSubscriptionService
 {
+    public const PRICING_MODE_FIXED = 'fixed';
+    public const PRICING_MODE_PLAN_BASED = 'plan_based';
+
+    public const SUPPORTED_PLAN_NAMES = [
+        'Life Membership',
+        'Annual Membership',
+        'Tri-Annual Membership',
+        'Single Issue',
+        'Back Volume',
+        'Single Article',
+    ];
+
+    public const PURCHASE_SCOPE_PLAN_MAP = [
+        'volume' => 'Back Volume',
+        'issue' => 'Single Issue',
+        'article' => 'Single Article',
+    ];
+
+    public function resolveMetadataFieldIds(Collection $collection): array
+    {
+        $config = $this->subscriptionConfig($collection);
+        $volumeFieldId = !empty($config->soap_subscription_volume_field_id)
+            ? (int) $config->soap_subscription_volume_field_id
+            : null;
+        $issueFieldId = !empty($config->soap_subscription_issue_field_id)
+            ? (int) $config->soap_subscription_issue_field_id
+            : null;
+
+        if (!$volumeFieldId || !$issueFieldId) {
+            $metaFields = $collection->meta_fields()->get(['id', 'label']);
+            foreach ($metaFields as $field) {
+                $label = strtolower(trim((string) $field->label));
+                if (!$volumeFieldId && (str_contains($label, 'volume') || $label === 'vol' || str_starts_with($label, 'vol '))) {
+                    $volumeFieldId = (int) $field->id;
+                }
+                if (!$issueFieldId && (str_contains($label, 'issue') || str_starts_with($label, 'iss '))) {
+                    $issueFieldId = (int) $field->id;
+                }
+            }
+        }
+
+        return [
+            'volume_field_id' => $volumeFieldId,
+            'issue_field_id' => $issueFieldId,
+        ];
+    }
+
+    public function itemPricing(Collection $collection, string $customerType): array
+    {
+        $plans = $this->activePlans($collection, $customerType);
+        $result = [
+            'volume' => null,
+            'issue' => null,
+            'article' => null,
+        ];
+
+        foreach (self::PURCHASE_SCOPE_PLAN_MAP as $scope => $planName) {
+            foreach ($plans as $plan) {
+                if (strcasecmp($plan['plan_name'], $planName) === 0) {
+                    $result[$scope] = $plan;
+                    break;
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    public function browseCatalog(Collection $collection): array
+    {
+        $fieldIds = $this->resolveMetadataFieldIds($collection);
+        $volumeFieldId = $fieldIds['volume_field_id'];
+        $issueFieldId = $fieldIds['issue_field_id'];
+
+        $documents = $collection->documents()
+            ->select(['id', 'title', 'ori_filename', 'type', 'size', 'created_at'])
+            ->orderByDesc('id')
+            ->get();
+
+        $docIds = $documents->pluck('id')->all();
+        $targetFieldIds = array_values(array_filter([$volumeFieldId, $issueFieldId]));
+
+        $metaLookup = [];
+        if (!empty($docIds) && !empty($targetFieldIds)) {
+            $fieldTypes = $collection->meta_fields()
+                ->whereIn('id', $targetFieldIds)
+                ->pluck('type', 'id')
+                ->all();
+
+            $rows = MetaFieldValue::query()
+                ->whereIn('document_id', $docIds)
+                ->whereIn('meta_field_id', $targetFieldIds)
+                ->get(['document_id', 'meta_field_id', 'value']);
+
+            $taxonomyIds = [];
+            foreach ($rows as $row) {
+                $fieldType = $fieldTypes[(int) $row->meta_field_id] ?? '';
+                if ($fieldType === 'TaxonomyTree') {
+                    $decoded = json_decode((string) $row->value, true);
+                    if (is_array($decoded)) {
+                        foreach ($decoded as $tid) {
+                            if (is_numeric($tid)) {
+                                $taxonomyIds[] = (int) $tid;
+                            }
+                        }
+                    }
+                }
+            }
+
+            $taxonomyLabels = !empty($taxonomyIds)
+                ? Taxonomy::whereIn('id', array_unique($taxonomyIds))->pluck('label', 'id')->all()
+                : [];
+
+            foreach ($rows as $row) {
+                $raw = trim((string) $row->value);
+                if ($raw === '') {
+                    continue;
+                }
+
+                $fieldType = $fieldTypes[(int) $row->meta_field_id] ?? '';
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded)) {
+                    if ($fieldType === 'TaxonomyTree') {
+                        $parts = [];
+                        foreach ($decoded as $tid) {
+                            if (isset($taxonomyLabels[(int) $tid])) {
+                                $parts[] = trim((string) $taxonomyLabels[(int) $tid]);
+                            }
+                        }
+                        $val = implode(', ', array_filter($parts));
+                    } else {
+                        $val = implode(', ', array_filter(array_map('trim', array_map('strval', $decoded))));
+                    }
+                } else {
+                    $val = trim(strip_tags($raw));
+                }
+
+                if ($val !== '') {
+                    $metaLookup[(int) $row->document_id][(int) $row->meta_field_id] = $val;
+                }
+            }
+        }
+
+        $volumesMap = [];
+        $issuesMap = [];
+        $hierarchy = [];
+
+        foreach ($documents as $doc) {
+            $docMeta = $metaLookup[(int) $doc->id] ?? [];
+            $volRaw = $volumeFieldId && isset($docMeta[$volumeFieldId]) ? $docMeta[$volumeFieldId] : '';
+            $issRaw = $issueFieldId && isset($docMeta[$issueFieldId]) ? $docMeta[$issueFieldId] : '';
+
+            $volLabel = $volRaw !== ''
+                ? (preg_match('/^vol(ume)?\b/i', $volRaw) ? $volRaw : 'Volume ' . $volRaw)
+                : 'General';
+            $issLabel = $issRaw !== ''
+                ? (preg_match('/^iss(ue)?\b/i', $issRaw) ? $issRaw : 'Issue ' . $issRaw)
+                : 'General';
+            $issueKey = $volLabel . '::' . $issLabel;
+
+            if (!isset($volumesMap[$volLabel])) {
+                $volumesMap[$volLabel] = [
+                    'key' => $volLabel,
+                    'label' => $volLabel,
+                    'issues' => [],
+                    'document_ids' => [],
+                ];
+            }
+            $volumesMap[$volLabel]['issues'][$issLabel] = true;
+            $volumesMap[$volLabel]['document_ids'][] = (int) $doc->id;
+
+            if (!isset($issuesMap[$issueKey])) {
+                $issuesMap[$issueKey] = [
+                    'key' => $issueKey,
+                    'volume_label' => $volLabel,
+                    'issue_label' => $issLabel,
+                    'document_ids' => [],
+                ];
+            }
+            $issuesMap[$issueKey]['document_ids'][] = (int) $doc->id;
+
+            $hierarchy[$volLabel][$issLabel][] = [
+                'id' => (int) $doc->id,
+                'title' => (string) $doc->title,
+                'type' => (string) $doc->type,
+                'volume_label' => $volLabel,
+                'issue_label' => $issLabel,
+            ];
+        }
+
+        $volumes = [];
+        foreach ($volumesMap as $vol) {
+            $volumes[] = [
+                'key' => $vol['key'],
+                'label' => $vol['label'],
+                'issue_count' => count($vol['issues']),
+                'document_count' => count($vol['document_ids']),
+                'document_ids' => $vol['document_ids'],
+            ];
+        }
+
+        usort($volumes, function ($a, $b) {
+            if ($a['label'] === 'General') return 1;
+            if ($b['label'] === 'General') return -1;
+            return strnatcasecmp($b['label'], $a['label']);
+        });
+
+        $issuesByVolume = [];
+        foreach ($issuesMap as $iss) {
+            $issuesByVolume[$iss['volume_label']][] = [
+                'key' => $iss['key'],
+                'volume_label' => $iss['volume_label'],
+                'issue_label' => $iss['issue_label'],
+                'document_count' => count($iss['document_ids']),
+                'document_ids' => $iss['document_ids'],
+            ];
+        }
+
+        uksort($issuesByVolume, function ($a, $b) {
+            if ($a === 'General') return 1;
+            if ($b === 'General') return -1;
+            return strnatcasecmp($b, $a);
+        });
+        foreach ($issuesByVolume as &$volIssues) {
+            usort($volIssues, function ($a, $b) {
+                return strnatcasecmp($a['issue_label'], $b['issue_label']);
+            });
+        }
+        unset($volIssues);
+
+        uksort($hierarchy, function ($a, $b) {
+            if ($a === 'General') return 1;
+            if ($b === 'General') return -1;
+            return strnatcasecmp($b, $a);
+        });
+        foreach ($hierarchy as &$volIssues) {
+            uksort($volIssues, function ($a, $b) {
+                return strnatcasecmp($a, $b);
+            });
+        }
+        unset($volIssues);
+
+        return [
+            'volumes' => $volumes,
+            'issues_by_volume' => $issuesByVolume,
+            'articles_hierarchy' => $hierarchy,
+            'field_ids' => $fieldIds,
+        ];
+    }
+
+    public function createItemPurchaseSubscription(Collection $collection, array $input, ?User $actor = null): CollectionSubscription
+    {
+        $config = $this->subscriptionConfig($collection);
+        $scope = trim((string) ($input['purchase_scope'] ?? ''));
+        $customerType = trim((string) ($input['customer_type'] ?? ''));
+        $selectedKeys = array_values(array_unique(array_filter(array_map('strval', $input['selected_items'] ?? []))));
+
+        if (!isset(self::PURCHASE_SCOPE_PLAN_MAP[$scope])) {
+            throw new \InvalidArgumentException('Invalid purchase scope.');
+        }
+
+        if (!in_array($customerType, self::SUPPORTED_CUSTOMER_TYPES, true)) {
+            throw new \InvalidArgumentException('Invalid customer type.');
+        }
+
+        if (empty($selectedKeys)) {
+            throw new \InvalidArgumentException('Please select at least one item to purchase.');
+        }
+
+        $pricing = $this->itemPricing($collection, $customerType);
+        $plan = $pricing[$scope] ?? null;
+        if (!$plan) {
+            throw new \InvalidArgumentException('Pricing plan is not configured for the selected item type and customer type.');
+        }
+
+        $catalog = $this->browseCatalog($collection);
+        $selectedDocumentIds = [];
+        $resolvedLabels = [];
+
+        if ($scope === 'volume') {
+            $byKey = [];
+            foreach ($catalog['volumes'] as $vol) {
+                $byKey[$vol['key']] = $vol;
+            }
+            foreach ($selectedKeys as $key) {
+                if (!isset($byKey[$key])) {
+                    throw new \InvalidArgumentException('One or more selected volumes are invalid.');
+                }
+                $resolvedLabels[] = $byKey[$key]['label'];
+                $selectedDocumentIds = array_merge($selectedDocumentIds, $byKey[$key]['document_ids']);
+            }
+        } elseif ($scope === 'issue') {
+            $byKey = [];
+            foreach ($catalog['issues_by_volume'] as $volIssues) {
+                foreach ($volIssues as $iss) {
+                    $byKey[$iss['key']] = $iss;
+                }
+            }
+            foreach ($selectedKeys as $key) {
+                if (!isset($byKey[$key])) {
+                    throw new \InvalidArgumentException('One or more selected issues are invalid.');
+                }
+                $resolvedLabels[] = $byKey[$key]['volume_label'] . ' - ' . $byKey[$key]['issue_label'];
+                $selectedDocumentIds = array_merge($selectedDocumentIds, $byKey[$key]['document_ids']);
+            }
+        } elseif ($scope === 'article') {
+            $byId = [];
+            foreach ($catalog['articles_hierarchy'] as $volIssues) {
+                foreach ($volIssues as $docs) {
+                    foreach ($docs as $doc) {
+                        $byId[(string) $doc['id']] = $doc;
+                    }
+                }
+            }
+            foreach ($selectedKeys as $key) {
+                if (!isset($byId[$key])) {
+                    throw new \InvalidArgumentException('One or more selected documents are invalid.');
+                }
+                $resolvedLabels[] = $byId[$key]['title'];
+                $selectedDocumentIds[] = (int) $byId[$key]['id'];
+            }
+        }
+
+        $selectedDocumentIds = array_values(array_unique(array_map('intval', $selectedDocumentIds)));
+        $quantity = count($selectedKeys);
+        $unitAmount = (float) $plan['amount'];
+        $totalAmount = round($unitAmount * $quantity, 2);
+        $tillDate = $plan['validity_days'] === null
+            ? null
+            : $this->resolveTillDate($config, (int) $plan['validity_days']);
+
+        $payload = [
+            'name' => $input['name'] ?? null,
+            'email' => $input['email'],
+            'mobile' => $input['mobile'] ?? null,
+            'purchase_scope' => $scope,
+            'selected_items' => $selectedKeys,
+            'selected_labels' => $resolvedLabels,
+            'selected_document_ids' => $selectedDocumentIds,
+            'quantity' => $quantity,
+            'unit_amount' => $unitAmount,
+            'plan_code' => $plan['plan_code'],
+            'plan_name' => $plan['plan_name'],
+            'customer_type' => $plan['customer_type'],
+            'validity_days' => $plan['validity_days'],
+            'currency' => 'INR',
+        ];
+
+        $subscription = new CollectionSubscription();
+        $subscription->collection_id = $collection->id;
+        $subscription->user_id = $actor ? $actor->id : null;
+        $subscription->user_email = $input['email'];
+        $subscription->user_name = $input['name'] ?? null;
+        $subscription->user_mobile = $input['mobile'] ?? null;
+        $subscription->amount = $totalAmount;
+        $subscription->payment_status = 'pending';
+        $subscription->till_date = $tillDate;
+        $subscription->payment_payload = json_encode($payload);
+        $subscription->save();
+
+        $maxAttempts = 5;
+        for ($i = 0; $i < $maxAttempts; $i++) {
+            try {
+                $subscription->challan = $this->generateChallanNumber($subscription, $config);
+                $subscription->save();
+                break;
+            } catch (\Illuminate\Database\QueryException $e) {
+                $errorCode = $e->errorInfo[1] ?? null;
+                if ($errorCode == 1062 && $i < $maxAttempts - 1) {
+                    usleep(random_int(50000, 150000));
+                    continue;
+                }
+                throw $e;
+            }
+        }
+
+        return $subscription->fresh(['collection', 'user']);
+    }
+
+    public function userHasDocumentAccess(?User $user, Document $document): bool
+    {
+        if (!$user) {
+            return false;
+        }
+
+        $today = Carbon::now()->format('Y-m-d');
+        $subscriptions = CollectionSubscription::query()
+            ->where('collection_id', $document->collection_id)
+            ->where('payment_status', 'success')
+            ->where(function ($q) use ($user) {
+                $q->where('user_id', $user->id)
+                    ->orWhereRaw('LOWER(user_email) = ?', [strtolower($user->email)]);
+            })
+            ->where(function ($q) use ($today) {
+                $q->whereNull('till_date')
+                    ->orWhere('till_date', '>=', $today);
+            })
+            ->get(['id', 'payment_payload']);
+
+        foreach ($subscriptions as $sub) {
+            $payload = json_decode($sub->payment_payload ?? '{}', true) ?: [];
+            if (empty($payload['purchase_scope'])) {
+                continue;
+            }
+            $docIds = array_map('intval', $payload['selected_document_ids'] ?? []);
+            if (in_array((int) $document->id, $docIds, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function userPurchasedItems(User $user, ?int $collectionId = null): array
+    {
+        $today = Carbon::now()->format('Y-m-d');
+        $query = CollectionSubscription::query()
+            ->with('collection')
+            ->where('payment_status', 'success')
+            ->where(function ($q) use ($user) {
+                $q->where('user_id', $user->id)
+                    ->orWhereRaw('LOWER(user_email) = ?', [strtolower($user->email)]);
+            })
+            ->where(function ($q) use ($today) {
+                $q->whereNull('till_date')
+                    ->orWhere('till_date', '>=', $today);
+            })
+            ->orderByDesc('paid_at')
+            ->orderByDesc('id');
+
+        if ($collectionId !== null) {
+            $query->where('collection_id', $collectionId);
+        }
+
+        $items = [];
+        foreach ($query->get() as $sub) {
+            $payload = json_decode($sub->payment_payload ?? '{}', true) ?: [];
+            if (empty($payload['purchase_scope'])) {
+                continue;
+            }
+
+            $docIds = array_values(array_unique(array_map('intval', $payload['selected_document_ids'] ?? [])));
+            $docs = !empty($docIds)
+                ? Document::whereIn('id', $docIds)->get(['id', 'collection_id', 'title', 'type'])
+                : collect();
+
+            $items[] = [
+                'subscription' => $sub,
+                'collection' => $sub->collection,
+                'purchase_scope' => $payload['purchase_scope'],
+                'selected_labels' => $payload['selected_labels'] ?? [],
+                'till_date' => $sub->till_date,
+                'documents' => $docs,
+            ];
+        }
+
+        return $items;
+    }
+
+    public function isReadOnlyItemAccess(Collection $collection): bool
+    {
+        $config = $this->subscriptionConfig($collection);
+        $delivery = trim((string) ($config->soap_subscription_item_delivery ?? 'read_only'));
+
+        return $delivery !== 'download';
+    }
+
+    public const SUPPORTED_CUSTOMER_TYPES = [
+        'Individual',
+        'Institutional',
+    ];
+
     public function subscriptionConfig(Collection $collection): object
     {
         return json_decode($collection->column_config) ?? new \stdClass();
+    }
+
+    public function pricingMode(Collection $collection): string
+    {
+        $config = $this->subscriptionConfig($collection);
+        $mode = trim((string) ($config->soap_subscription_pricing_mode ?? self::PRICING_MODE_FIXED));
+
+        return $mode === self::PRICING_MODE_PLAN_BASED
+            ? self::PRICING_MODE_PLAN_BASED
+            : self::PRICING_MODE_FIXED;
+    }
+
+    public function plans(Collection $collection): array
+    {
+        $config = $this->subscriptionConfig($collection);
+        $rawPlans = $config->soap_subscription_plans ?? [];
+
+        if (!is_array($rawPlans)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($rawPlans as $plan) {
+            $planArr = is_object($plan) ? (array) $plan : (is_array($plan) ? $plan : null);
+            if (!$planArr) {
+                continue;
+            }
+
+            $planName = trim((string) ($planArr['plan_name'] ?? ''));
+            $planCode = trim((string) ($planArr['plan_code'] ?? ''));
+            $customerType = trim((string) ($planArr['customer_type'] ?? ''));
+            $amount = isset($planArr['amount']) ? (float) $planArr['amount'] : 0.0;
+            $rawValidity = $planArr['validity_days'] ?? null;
+            $isLifetime = ($planName === 'Life Membership') && ($rawValidity === null || $rawValidity === '' || (int) $rawValidity <= 0);
+            $validityDays = $isLifetime ? null : max(1, (int) $rawValidity);
+            $active = !empty($planArr['active']);
+
+            if ($planName === '' || $planCode === '' || !in_array($customerType, self::SUPPORTED_CUSTOMER_TYPES, true)) {
+                continue;
+            }
+
+            $normalized[] = [
+                'plan_name' => $planName,
+                'plan_code' => $planCode,
+                'customer_type' => $customerType,
+                'amount' => round($amount, 2),
+                'validity_days' => $validityDays,
+                'active' => $active,
+            ];
+        }
+
+        return $normalized;
+    }
+
+    public function activePlans(Collection $collection, ?string $customerType = null): array
+    {
+        return array_values(array_filter($this->plans($collection), function (array $plan) use ($customerType) {
+            if (!$plan['active']) {
+                return false;
+            }
+
+            if ($customerType !== null && $customerType !== '') {
+                return strcasecmp($plan['customer_type'], $customerType) === 0;
+            }
+
+            return true;
+        }));
+    }
+
+    public function resolveActivePlan(Collection $collection, string $planCode, ?string $customerType = null): ?array
+    {
+        $needle = trim($planCode);
+        if ($needle === '') {
+            return null;
+        }
+
+        foreach ($this->activePlans($collection, $customerType) as $plan) {
+            if (strcasecmp($plan['plan_code'], $needle) === 0) {
+                return $plan;
+            }
+        }
+
+        return null;
     }
 
     public function isEnabled(Collection $collection): bool
@@ -54,6 +612,31 @@ class CollectionSubscriptionService
     public function createPendingSubscription(Collection $collection, array $input, ?User $actor = null): CollectionSubscription
     {
         $config = $this->subscriptionConfig($collection);
+        $pricingMode = $this->pricingMode($collection);
+
+        $amount = $this->subscriptionAmount($config);
+        $tillDate = $this->resolveTillDate($config);
+
+        if ($pricingMode === self::PRICING_MODE_PLAN_BASED) {
+            $planCode = trim((string) ($input['plan_code'] ?? ''));
+            $customerType = trim((string) ($input['customer_type'] ?? ''));
+            $selectedPlan = $this->resolveActivePlan($collection, $planCode, $customerType !== '' ? $customerType : null);
+
+            if (!$selectedPlan) {
+                throw new \InvalidArgumentException('Selected subscription plan is invalid or inactive.');
+            }
+
+            $amount = (float) $selectedPlan['amount'];
+            $tillDate = $selectedPlan['validity_days'] === null
+                ? null
+                : $this->resolveTillDate($config, (int) $selectedPlan['validity_days']);
+
+            $input['plan_code'] = $selectedPlan['plan_code'];
+            $input['plan_name'] = $selectedPlan['plan_name'];
+            $input['customer_type'] = $selectedPlan['customer_type'];
+            $input['validity_days'] = $selectedPlan['validity_days'];
+            $input['currency'] = 'INR';
+        }
 
         $subscription = new CollectionSubscription();
         $subscription->collection_id = $collection->id;
@@ -61,9 +644,9 @@ class CollectionSubscriptionService
         $subscription->user_email = $input['email'];
         $subscription->user_name = $input['name'] ?? null;
         $subscription->user_mobile = $input['mobile'] ?? null;
-        $subscription->amount = $this->subscriptionAmount($config);
+        $subscription->amount = $amount;
         $subscription->payment_status = 'pending';
-        $subscription->till_date = $this->resolveTillDate($config);
+        $subscription->till_date = $tillDate;
         $subscription->payment_payload = json_encode($input);
         $subscription->save();
 
@@ -510,7 +1093,10 @@ class CollectionSubscriptionService
     {
         $collection = $subscription->collection()->firstOrFail();
         $config = $this->subscriptionConfig($collection);
-        $tillDate = $subscription->till_date ?: $this->resolveTillDate($config);
+        $payloadData = json_decode($subscription->payment_payload ?? '{}', true) ?: [];
+        $isLifetimePlan = array_key_exists('validity_days', $payloadData) && $payloadData['validity_days'] === null;
+        $tillDate = $subscription->till_date
+            ?: ($isLifetimePlan ? null : $this->resolveTillDate($config));
 
         $user = $subscription->user ?: User::where('email', $subscription->user_email)->first();
         $createdUser = false;
@@ -533,21 +1119,25 @@ class CollectionSubscriptionService
         $subscription->user_id = $user->id;
         $subscription->save();
 
-        $viewPermission = Permission::firstOrCreate(
-            ['name' => 'VIEW'],
-            ['description' => 'Can view any content']
-        );
+        // Item-level purchases (volume, issue, article) grant access only to
+        // selected_document_ids via DocumentView middleware, not full-collection VIEW.
+        if (empty($payloadData['purchase_scope'])) {
+            $viewPermission = Permission::firstOrCreate(
+                ['name' => 'VIEW'],
+                ['description' => 'Can view any content']
+            );
 
-        UserPermission::updateOrCreate(
-            [
-                'user_id' => $user->id,
-                'collection_id' => $collection->id,
-                'permission_id' => $viewPermission->id,
-            ],
-            [
-                'till_date' => $tillDate,
-            ]
-        );
+            UserPermission::updateOrCreate(
+                [
+                    'user_id' => $user->id,
+                    'collection_id' => $collection->id,
+                    'permission_id' => $viewPermission->id,
+                ],
+                [
+                    'till_date' => $tillDate,
+                ]
+            );
+        }
 
         if (empty($user->email_verified_at)) {
             $user->email_verified_at = now();
@@ -593,9 +1183,12 @@ class CollectionSubscriptionService
         return $amount === '' ? null : (float) $amount;
     }
 
-    protected function resolveTillDate(object $config): ?string
+    protected function resolveTillDate(object $config, ?int $overrideValidDays = null): ?string
     {
-        $validDays = (int) ($config->soap_subscription_valid_days ?? 365);
+        $validDays = $overrideValidDays !== null
+            ? $overrideValidDays
+            : (int) ($config->soap_subscription_valid_days ?? 365);
+
         if ($validDays < 1) {
             $validDays = 365;
         }

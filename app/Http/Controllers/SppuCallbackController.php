@@ -111,14 +111,24 @@ class SppuCallbackController extends Controller
         if ($challanNo) {
             $subscription = CollectionSubscription::where('challan', $challanNo)->first();
             if ($subscription) {
+                $payload = json_decode($subscription->payment_payload ?? '{}', true) ?: [];
+                $isItemPurchase = !empty($payload['purchase_scope']);
+
                 if ($subscription->payment_status === 'success') {
+                    if ($isItemPurchase) {
+                        return redirect('/my-purchases')
+                            ->with('alert-success', 'Payment successful! Please log in to view your purchased items.');
+                    }
                     // Redirect to collection page — may require login for Members Only collections
                     return redirect('/collection/' . $subscription->collection_id)
                         ->with('alert-success', 'Payment successful! Please log in to access the collection.');
                 }
 
-                // Payment still pending or failed — send back to the subscription form (no auth required)
-                return redirect('/collection/' . $subscription->collection_id . '/soap-subscription')
+                // Payment still pending or failed — send back to the appropriate form (no auth required)
+                $retryUrl = $isItemPurchase
+                    ? '/collection/' . $subscription->collection_id . '/browse-buy'
+                    : '/collection/' . $subscription->collection_id . '/soap-subscription';
+                return redirect($retryUrl)
                     ->with('alert-warning', 'Your payment is being verified. If successful, your access will be granted shortly. Please check back in a few minutes.');
             }
 
