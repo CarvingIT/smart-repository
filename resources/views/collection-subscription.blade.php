@@ -1,5 +1,18 @@
 @extends('layouts.app',['class'=> 'off-canvas-sidebar'])
 
+@push('js')
+<link href="/build/assets/css/select2.min.css" rel="stylesheet" />
+<script src="/build/assets/js/select2.full.min.js"></script>
+<script>
+$(document).ready(function() {
+    $('#country').select2({
+        placeholder: "{{ __('Select Country') }}",
+        width: '100%'
+    });
+});
+</script>
+@endpush
+
 @section('content')
 <div class="container">
     <div class="row justify-content-center">
@@ -32,7 +45,7 @@
                         @else
                             <div class="mb-3 p-3" id="plan-summary-box" style="background: #f8f9fa; border: 1px solid #e0e0e0; border-radius: 4px;">
                                 <div><strong>{{ __('Selected Plan') }}:</strong> <span id="summary-plan-name">-</span> (<span id="summary-customer-type">-</span>)</div>
-                                <div><strong>{{ __('Amount (INR)') }}:</strong> &#8377;<span id="summary-amount">0.00</span></div>
+                                <div><strong>{{ __('Amount') }} (<span id="summary-currency">INR</span>):</strong> <span id="summary-symbol">&#8377;</span><span id="summary-amount">0.00</span></div>
                                 <div><strong>{{ __('Validity') }}:</strong> <span id="summary-validity">-</span></div>
                             </div>
                         @endif
@@ -92,8 +105,14 @@
                                 @enderror
                             </div>
                         </div>
+                        @php
+                            $userExtra = json_decode(optional(auth()->user())->extra_attributes ?? '{}', true);
+                            if (!is_array($userExtra)) {
+                                $userExtra = [];
+                            }
+                        @endphp
                         <div class="row align-items-center mb-3">
-                            <label for="mobile" class="col-md-4 col-form-label text-md-right" style="color: black;">{{ __('Mobile No.') }} :</label>
+                            <label for="mobile" class="col-md-4 col-form-label text-md-right" style="color: black;">{{ __('WhatsApp No.') }} :</label>
                             <div class="col-md-5">
                                 <div class="form-group bmd-form-group m-0" style="padding-top: 0;">
                                     <input type="text" name="mobile" id="mobile" class="form-control" value="{{ old('mobile') }}" placeholder="{{ __('e.g. 9876543210') }}" required />
@@ -103,10 +122,34 @@
                                 @enderror
                             </div>
                         </div>
+                        <div class="row align-items-center mb-3">
+                            <label for="postal_address" class="col-md-4 col-form-label text-md-right" style="color: black;">{{ __('Postal Address') }} :</label>
+                            <div class="col-md-5">
+                                <div class="form-group bmd-form-group m-0" style="padding-top: 0;">
+                                    <textarea name="postal_address" id="postal_address" rows="2" class="form-control" placeholder="{{ __('Enter full postal address') }}" required>{{ old('postal_address', $userExtra['postal_address'] ?? '') }}</textarea>
+                                </div>
+                                @error('postal_address')
+                                    <small class="text-danger d-block mt-1">{{ $message }}</small>
+                                @enderror
+                            </div>
+                        </div>
+                        <div class="row align-items-center mb-3">
+                            <label for="country" class="col-md-4 col-form-label text-md-right" style="color: black;">{{ __('Country') }} :</label>
+                            <div class="col-md-5">
+                                <div class="form-group bmd-form-group m-0" style="padding-top: 0;">
+                                    <select name="country" id="country" class="form-control" required>
+                                        @include('partials.country-options', ['selectedCountry' => old('country', $userExtra['country'] ?? 'India')])
+                                    </select>
+                                </div>
+                                @error('country')
+                                    <small class="text-danger d-block mt-1">{{ $message }}</small>
+                                @enderror
+                            </div>
+                        </div>
 
                         <div class="form-group row mb-0">
                             <div class="col-md-8 offset-md-4">
-                                <button type="submit" class="btn btn-primary" @if($pricingMode === 'plan_based' && empty($activePlans)) disabled @endif>{{ __('Generate Challan') }}</button>
+                                <button type="submit" id="generate-challan-btn" class="btn btn-primary" @if($pricingMode === 'plan_based' && empty($activePlans)) disabled @endif>{{ __('Generate Challan') }}</button>
                             </div>
                         </div>
                     </form>
@@ -122,10 +165,19 @@
     var oldPlanCode = @json(old('plan_code'));
     var customerTypeEl = document.getElementById('customer_type');
     var planSelectEl = document.getElementById('plan_code');
+    var countryEl = document.getElementById('country');
     var summaryPlanNameEl = document.getElementById('summary-plan-name');
     var summaryCustomerTypeEl = document.getElementById('summary-customer-type');
+    var summaryCurrencyEl = document.getElementById('summary-currency');
+    var summarySymbolEl = document.getElementById('summary-symbol');
     var summaryAmountEl = document.getElementById('summary-amount');
     var summaryValidityEl = document.getElementById('summary-validity');
+    var submitBtnEl = document.getElementById('generate-challan-btn');
+
+    function isIndiaSelected() {
+        var c = (countryEl ? countryEl.value : 'India') || 'India';
+        return c.trim().toLowerCase() === 'india';
+    }
 
     function updateSummary() {
         var selectedCode = planSelectEl.value;
@@ -136,16 +188,32 @@
                 break;
             }
         }
+        var isIndia = isIndiaSelected();
+        summaryCurrencyEl.textContent = isIndia ? 'INR' : 'USD';
+        summarySymbolEl.textContent = isIndia ? '₹' : '$';
+
         if (selectedPlan) {
             summaryPlanNameEl.textContent = selectedPlan.plan_name;
             summaryCustomerTypeEl.textContent = selectedPlan.customer_type;
-            summaryAmountEl.textContent = Number(selectedPlan.amount).toFixed(2);
             summaryValidityEl.textContent = selectedPlan.validity_days === null ? 'Lifetime' : (selectedPlan.validity_days + ' days');
+
+            if (isIndia) {
+                summaryAmountEl.textContent = Number(selectedPlan.amount).toFixed(2);
+                if (submitBtnEl) submitBtnEl.disabled = false;
+            } else if (selectedPlan.usd_amount !== null && Number(selectedPlan.usd_amount) > 0) {
+                summaryAmountEl.textContent = Number(selectedPlan.usd_amount).toFixed(2);
+                if (submitBtnEl) submitBtnEl.disabled = false;
+            } else {
+                summarySymbolEl.textContent = '';
+                summaryAmountEl.textContent = 'USD price not configured';
+                if (submitBtnEl) submitBtnEl.disabled = true;
+            }
         } else {
             summaryPlanNameEl.textContent = '-';
             summaryCustomerTypeEl.textContent = customerTypeEl.value || '-';
             summaryAmountEl.textContent = '0.00';
             summaryValidityEl.textContent = '-';
+            if (submitBtnEl) submitBtnEl.disabled = true;
         }
     }
 
@@ -178,6 +246,12 @@
 
     customerTypeEl.addEventListener('change', populatePlans);
     planSelectEl.addEventListener('change', updateSummary);
+    if (countryEl) {
+        countryEl.addEventListener('change', updateSummary);
+        if (window.jQuery) {
+            window.jQuery(countryEl).on('change', updateSummary);
+        }
+    }
     populatePlans();
 })();
 </script>

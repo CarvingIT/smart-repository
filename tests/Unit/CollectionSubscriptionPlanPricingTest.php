@@ -139,4 +139,24 @@ class CollectionSubscriptionPlanPricingTest extends TestCase
         $this->assertSame(50.0, $pricing['article']['amount']);
         $this->assertTrue($service->isReadOnlyItemAccess($collection));
     }
+
+    public function testResolvePlanCurrencyAndAmountUsesInrForIndiaAndUsdForOthers(): void
+    {
+        $service = new CollectionSubscriptionService();
+        $plan = [
+            'amount' => 600.0,
+            'usd_amount' => 100.0,
+        ];
+
+        $india = $service->resolvePlanCurrencyAndAmount($plan, 'India');
+        $this->assertSame('INR', $india['currency']);
+        $this->assertSame(600.0, $india['amount']);
+
+        $us = $service->resolvePlanCurrencyAndAmount($plan, 'United States');
+        $this->assertSame('USD', $us['currency']);
+        $this->assertSame(100.0, $us['amount']);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $service->resolvePlanCurrencyAndAmount(['amount' => 600.0, 'usd_amount' => null], 'United Kingdom');
+    }
 }

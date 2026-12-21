@@ -45,9 +45,11 @@ class CollectionSoapSubscriptionController extends Controller
 
         $pricingMode = $this->subscriptionService->pricingMode($collection);
         $rules = [
-            'name'   => ['required', 'string', 'max:255'],
-            'email'  => ['required', 'email', 'max:255'],
-            'mobile' => ['required', 'string', 'max:20'],
+            'name'           => ['required', 'string', 'max:255'],
+            'email'          => ['required', 'email', 'max:255'],
+            'mobile'         => ['required', 'string', 'max:20'],
+            'postal_address' => ['required', 'string', 'max:500'],
+            'country'        => ['required', 'string', 'max:100'],
         ];
 
         if ($pricingMode === CollectionSubscriptionService::PRICING_MODE_PLAN_BASED) {
@@ -93,9 +95,11 @@ class CollectionSoapSubscriptionController extends Controller
         }
 
         $subscriptionInput = [
-            'name'   => $name,
-            'email'  => $email,
-            'mobile' => $mobile,
+            'name'           => $name,
+            'email'          => $email,
+            'mobile'         => $mobile,
+            'postal_address' => trim((string) $validated['postal_address']),
+            'country'        => trim((string) $validated['country']),
         ];
 
         if ($pricingMode === CollectionSubscriptionService::PRICING_MODE_PLAN_BASED) {
@@ -103,7 +107,12 @@ class CollectionSoapSubscriptionController extends Controller
             $subscriptionInput['plan_code'] = $validated['plan_code'];
         }
 
-        $subscription = $this->subscriptionService->createPendingSubscription($collection, $subscriptionInput, $request->user());
+        try {
+            $subscription = $this->subscriptionService->createPendingSubscription($collection, $subscriptionInput, $request->user());
+        } catch (\InvalidArgumentException $e) {
+            Session::flash('alert-danger', $e->getMessage());
+            return back()->withInput();
+        }
 
         try {
             // Step 1: Submit challan to Finance Service (ImportChallanXMLNew) FIRST.
@@ -205,6 +214,8 @@ class CollectionSoapSubscriptionController extends Controller
             'name'           => ['required', 'string', 'max:255'],
             'email'          => ['required', 'email', 'max:255'],
             'mobile'         => ['required', 'string', 'max:20'],
+            'postal_address' => ['required', 'string', 'max:500'],
+            'country'        => ['required', 'string', 'max:100'],
         ]);
 
         $paymentUri = $this->subscriptionService->paymentUri($collection);
@@ -221,6 +232,8 @@ class CollectionSoapSubscriptionController extends Controller
                 'name'           => $validated['name'],
                 'email'          => $validated['email'],
                 'mobile'         => $validated['mobile'],
+                'postal_address' => trim((string) $validated['postal_address']),
+                'country'        => trim((string) $validated['country']),
             ], $request->user());
         } catch (\InvalidArgumentException $e) {
             Session::flash('alert-danger', $e->getMessage());

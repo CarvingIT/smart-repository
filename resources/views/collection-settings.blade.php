@@ -41,24 +41,6 @@ $(document).ready(function() {
 $(document).ready(function() {
 	var $plansBody = $('#soap-plans-tbody');
 
-	function suggestPlanCode(planName, customerType) {
-		var nameMap = {
-			'Life Membership': 'LIFE',
-			'Annual Membership': 'ANNUAL',
-			'Tri-Annual Membership': 'TRIANNUAL',
-			'Single Issue': 'SINGLE',
-			'Back Volume': 'BACKVOL',
-			'Single Article': 'ARTICLE'
-		};
-		var typeMap = {
-			'Individual': 'IND',
-			'Institutional': 'INST'
-		};
-		var prefix = nameMap[planName] || 'PLAN';
-		var suffix = typeMap[customerType] || 'STD';
-		return prefix + '_' + suffix;
-	}
-
 	function nextPlanIndex() {
 		var maxIdx = -1;
 		$plansBody.find('tr.soap-plan-row').each(function() {
@@ -83,9 +65,6 @@ $(document).ready(function() {
 				'</select>' +
 			'</td>' +
 			'<td>' +
-				'<input type="text" name="soap_subscription_plans[' + index + '][plan_code]" class="form-control soap-plan-code" value="' + suggestPlanCode('Annual Membership', 'Individual') + '" maxlength="64" required="required" />' +
-			'</td>' +
-			'<td>' +
 				'<select name="soap_subscription_plans[' + index + '][customer_type]" class="form-control soap-plan-customer-type" required="required">' +
 					'<option value="Individual" selected="selected">Individual</option>' +
 					'<option value="Institutional">Institutional</option>' +
@@ -95,13 +74,13 @@ $(document).ready(function() {
 				'<input type="number" step="0.01" min="0.01" name="soap_subscription_plans[' + index + '][amount]" class="form-control" placeholder="e.g. 1000.00" required="required" />' +
 			'</td>' +
 			'<td>' +
-				'<input type="number" min="1" name="soap_subscription_plans[' + index + '][validity_days]" class="form-control soap-plan-validity" value="365" required="required" />' +
+				'<input type="number" step="0.01" min="0" name="soap_subscription_plans[' + index + '][usd_amount]" class="form-control" placeholder="e.g. 100.00" />' +
 			'</td>' +
 			'<td>' +
-				'<select name="soap_subscription_plans[' + index + '][active]" class="form-control">' +
-					'<option value="1" selected="selected">Active</option>' +
-					'<option value="0">Inactive</option>' +
-				'</select>' +
+				'<input type="number" step="0.01" min="0" name="soap_subscription_plans[' + index + '][hardcopy_amount]" class="form-control" placeholder="e.g. 1200.00" />' +
+			'</td>' +
+			'<td>' +
+				'<input type="number" min="1" name="soap_subscription_plans[' + index + '][validity_days]" class="form-control soap-plan-validity" value="365" required="required" />' +
 			'</td>' +
 			'<td class="text-center">' +
 				'<button type="button" class="btn btn-sm btn-danger remove-soap-plan-btn" title="Remove plan">&times;</button>' +
@@ -119,14 +98,9 @@ $(document).ready(function() {
 			$(this).closest('tr.soap-plan-row').remove();
 		});
 
-		$plansBody.on('change', '.soap-plan-name, .soap-plan-customer-type', function() {
+		$plansBody.on('change', '.soap-plan-name', function() {
 			var $row = $(this).closest('tr.soap-plan-row');
 			var planName = $row.find('.soap-plan-name').val();
-			var customerType = $row.find('.soap-plan-customer-type').val();
-			var $codeInput = $row.find('.soap-plan-code');
-			if (!$codeInput.data('user-edited')) {
-				$codeInput.val(suggestPlanCode(planName, customerType));
-			}
 
 			var $validityInput = $row.find('.soap-plan-validity');
 			if (planName === 'Life Membership') {
@@ -143,10 +117,6 @@ $(document).ready(function() {
 		});
 
 		$plansBody.on('input', '.soap-plan-validity', function() {
-			$(this).data('user-edited', true);
-		});
-
-		$plansBody.on('input', '.soap-plan-code', function() {
 			$(this).data('user-edited', true);
 		});
 	}
@@ -408,20 +378,20 @@ $(document).ready(function() {
 			</div>
 			<div id="soap-plan-based-pricing-section" class="col-md-12" style="margin-top:15px;">
 				<div class="d-flex justify-content-between align-items-center mb-2">
-					<h5 style="color: black; font-weight: bold; margin: 0;">{{ __('Subscription Plans (INR)') }}</h5>
+					<h5 style="color: black; font-weight: bold; margin: 0;">{{ __('Subscription Plans') }}</h5>
 					<button type="button" class="btn btn-sm btn-success" id="add-soap-plan-btn">+ {{ __('Add Plan') }}</button>
 				</div>
-				<small class="form-text text-muted mb-2">{{ __('Configure separate pricing for Individual and Institutional customers. Only Active plans will be shown to subscribers.') }}</small>
+				<small class="form-text text-muted mb-2">{{ __('Configure separate pricing for Individual and Institutional customers.') }}</small>
 				<div class="table-responsive">
 					<table class="table table-bordered table-sm" style="background: #fff;">
 						<thead>
 							<tr>
 								<th>{{ __('Plan Name') }}</th>
-								<th>{{ __('Plan Code') }}</th>
 								<th>{{ __('Customer Type') }}</th>
 								<th>{{ __('Amount (INR)') }}</th>
+								<th>{{ __('USD Price') }}</th>
+								<th>{{ __('Hardcopy Price') }}</th>
 								<th>{{ __('Validity (Days)') }}</th>
-								<th>{{ __('Status') }}</th>
 								<th class="text-center">{{ __('Action') }}</th>
 							</tr>
 						</thead>
@@ -430,11 +400,11 @@ $(document).ready(function() {
 								@php
 									$planArr = is_object($plan) ? (array) $plan : (array) $plan;
 									$pName = $planArr['plan_name'] ?? 'Annual Membership';
-									$pCode = $planArr['plan_code'] ?? '';
 									$pType = $planArr['customer_type'] ?? 'Individual';
 									$pAmount = $planArr['amount'] ?? '';
+									$pUsdAmount = $planArr['usd_amount'] ?? '';
+									$pHardcopyAmount = $planArr['hardcopy_amount'] ?? '';
 									$pDays = $planArr['validity_days'] ?? 365;
-									$pActive = !empty($planArr['active']) ? '1' : '0';
 								@endphp
 								<tr class="soap-plan-row" data-index="{{ $idx }}">
 									<td>
@@ -443,9 +413,6 @@ $(document).ready(function() {
 												<option value="{{ $supportedName }}" @if($pName === $supportedName) selected="selected" @endif>{{ $supportedName }}</option>
 											@endforeach
 										</select>
-									</td>
-									<td>
-										<input type="text" name="soap_subscription_plans[{{ $idx }}][plan_code]" class="form-control soap-plan-code" value="{{ $pCode }}" maxlength="64" required="required" />
 									</td>
 									<td>
 										<select name="soap_subscription_plans[{{ $idx }}][customer_type]" class="form-control soap-plan-customer-type" required="required">
@@ -457,17 +424,17 @@ $(document).ready(function() {
 									<td>
 										<input type="number" step="0.01" min="0.01" name="soap_subscription_plans[{{ $idx }}][amount]" class="form-control" value="{{ $pAmount }}" required="required" />
 									</td>
+									<td>
+										<input type="number" step="0.01" min="0" name="soap_subscription_plans[{{ $idx }}][usd_amount]" class="form-control" value="{{ $pUsdAmount }}" placeholder="e.g. 100.00" />
+									</td>
+									<td>
+										<input type="number" step="0.01" min="0" name="soap_subscription_plans[{{ $idx }}][hardcopy_amount]" class="form-control" value="{{ $pHardcopyAmount }}" placeholder="e.g. 1200.00" />
+									</td>
 									@php
 										$pDays = array_key_exists('validity_days', $planArr) ? $planArr['validity_days'] : 365;
 									@endphp
 									<td>
 										<input type="number" min="1" name="soap_subscription_plans[{{ $idx }}][validity_days]" class="form-control soap-plan-validity" value="{{ $pDays }}" @if($pName === 'Life Membership') placeholder="{{ __('Lifetime') }}" @else required="required" @endif />
-									</td>
-									<td>
-										<select name="soap_subscription_plans[{{ $idx }}][active]" class="form-control">
-											<option value="1" @if($pActive === '1') selected="selected" @endif>{{ __('Active') }}</option>
-											<option value="0" @if($pActive === '0') selected="selected" @endif>{{ __('Inactive') }}</option>
-										</select>
 									</td>
 									<td class="text-center">
 										<button type="button" class="btn btn-sm btn-danger remove-soap-plan-btn" title="Remove plan">&times;</button>

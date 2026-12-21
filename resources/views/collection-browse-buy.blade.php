@@ -1,5 +1,18 @@
 @extends('layouts.app', ['class' => 'off-canvas-sidebar'])
 
+@push('js')
+<link href="/build/assets/css/select2.min.css" rel="stylesheet" />
+<script src="/build/assets/js/select2.full.min.js"></script>
+<script>
+$(document).ready(function() {
+    $('#country').select2({
+        placeholder: "{{ __('Select Country') }}",
+        width: '100%'
+    });
+});
+</script>
+@endpush
+
 @section('content')
 <style>
     .bb-tabs {
@@ -79,6 +92,61 @@
         border-color: #9c27b0;
         background: #faf3fc;
     }
+    .bb-toc-wrapper {
+        background: #fff;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        margin-bottom: 10px;
+        overflow: hidden;
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .bb-toc-wrapper:hover {
+        border-color: #9c27b0;
+    }
+    .bb-toc-wrapper.is-selected {
+        border-color: #9c27b0;
+        background: #faf3fc;
+    }
+    .bb-toc-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 10px 14px;
+        cursor: pointer;
+    }
+    .bb-toc-toggle {
+        font-size: 12px;
+        font-weight: 600;
+        color: #9c27b0;
+        background: #f3e5f5;
+        border: none;
+        border-radius: 12px;
+        padding: 3px 10px;
+        cursor: pointer;
+        white-space: nowrap;
+        margin-left: 10px;
+    }
+    .bb-toc-body {
+        border-top: 1px solid #f0f0f0;
+        background: #fcfcfd;
+        padding: 8px 14px 10px 38px;
+    }
+    .bb-toc-issue-title {
+        font-size: 12px;
+        font-weight: 700;
+        color: #555;
+        margin-top: 4px;
+        margin-bottom: 3px;
+    }
+    .bb-toc-list {
+        margin: 0 0 4px 0;
+        padding-left: 18px;
+        font-size: 12.5px;
+        color: #444;
+    }
+    .bb-toc-list li {
+        margin-bottom: 2px;
+    }
     .bb-price-tag {
         font-size: 12px;
         font-weight: 600;
@@ -127,6 +195,39 @@
                         @csrf
                         <input type="hidden" name="purchase_scope" id="purchase_scope" value="{{ old('purchase_scope', 'volume') }}" />
 
+                        @php
+                            $userExtra = json_decode(optional(auth()->user())->extra_attributes ?? '{}', true);
+                            if (!is_array($userExtra)) {
+                                $userExtra = [];
+                            }
+                        @endphp
+                        <div class="bb-checkout-card mb-4">
+                            <div class="row">
+                                <div class="col-md-4 mb-2">
+                                    <label for="name" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('Name') }}</label>
+                                    <input type="text" name="name" id="name" class="form-control" value="{{ old('name', optional(auth()->user())->name) }}" required />
+                                </div>
+                                <div class="col-md-4 mb-2">
+                                    <label for="email" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('Email') }}</label>
+                                    <input type="email" name="email" id="email" class="form-control" value="{{ old('email', optional(auth()->user())->email) }}" required />
+                                </div>
+                                <div class="col-md-4 mb-2">
+                                    <label for="mobile" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('WhatsApp No.') }}</label>
+                                    <input type="text" name="mobile" id="mobile" class="form-control" value="{{ old('mobile') }}" placeholder="{{ __('e.g. 9876543210') }}" required />
+                                </div>
+                                <div class="col-md-8 mb-2">
+                                    <label for="postal_address" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('Postal Address') }}</label>
+                                    <input type="text" name="postal_address" id="postal_address" class="form-control" value="{{ old('postal_address', $userExtra['postal_address'] ?? '') }}" placeholder="{{ __('Enter full postal address') }}" required />
+                                </div>
+                                <div class="col-md-4 mb-2">
+                                    <label for="country" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('Country') }}</label>
+                                    <select name="country" id="country" class="form-control" required>
+                                        @include('partials.country-options', ['selectedCountry' => old('country', $userExtra['country'] ?? 'India')])
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
                         <div class="row align-items-end mb-3">
                             <div class="col-md-4 mb-2">
                                 <label for="customer_type" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('Customer Type') }}</label>
@@ -166,18 +267,45 @@
                             {{-- Volumes Tab --}}
                             <div class="tab-pane active" id="pane-volume" data-scope-pane="volume">
                                 @forelse($catalog['volumes'] as $vol)
-                                    <label class="bb-item-card catalog-item" data-search="{{ strtolower($vol['label']) }}">
-                                        <span class="d-flex align-items-center" style="color: #222;">
-                                            <input type="checkbox" class="mr-3 scope-checkbox" data-scope="volume" value="{{ $vol['key'] }}" />
-                                            <span>
-                                                <strong style="font-size: 14px;">{{ $vol['label'] }}</strong>
-                                                <div class="text-muted" style="font-size: 12px;">
-                                                    {{ $vol['issue_count'] }} {{ $vol['issue_count'] === 1 ? __('issue') : __('issues') }} &bull;
-                                                    {{ $vol['document_count'] }} {{ $vol['document_count'] === 1 ? __('article') : __('articles') }}
-                                                </div>
-                                            </span>
-                                        </span>
-                                    </label>
+                                    @php
+                                        $volIssues = $catalog['articles_hierarchy'][$vol['label']] ?? [];
+                                        $volSearchTitles = [];
+                                        foreach ($volIssues as $issLbl => $issDocs) {
+                                            $volSearchTitles[] = $issLbl;
+                                            foreach ($issDocs as $d) {
+                                                $volSearchTitles[] = $d['title'];
+                                            }
+                                        }
+                                    @endphp
+                                    <div class="bb-toc-wrapper catalog-item" data-display="block" data-search="{{ strtolower($vol['label'] . ' ' . implode(' ', $volSearchTitles)) }}">
+                                        <div class="bb-toc-header">
+                                            <label class="mb-0 d-flex align-items-center" style="cursor: pointer; color: #222; flex: 1;">
+                                                <input type="checkbox" class="mr-3 scope-checkbox" data-scope="volume" value="{{ $vol['key'] }}" />
+                                                <span>
+                                                    <strong style="font-size: 14px;">{{ $vol['label'] }}</strong>
+                                                    <div class="text-muted" style="font-size: 12px;">
+                                                        {{ $vol['issue_count'] }} {{ $vol['issue_count'] === 1 ? __('issue') : __('issues') }} &bull;
+                                                        {{ $vol['document_count'] }} {{ $vol['document_count'] === 1 ? __('article') : __('articles') }}
+                                                    </div>
+                                                </span>
+                                            </label>
+                                            @if(!empty($volIssues))
+                                                <button type="button" class="bb-toc-toggle">{{ __('Show ToC') }}</button>
+                                            @endif
+                                        </div>
+                                        @if(!empty($volIssues))
+                                            <div class="bb-toc-body" style="display: none;">
+                                                @foreach($volIssues as $issLabel => $docs)
+                                                    <div class="bb-toc-issue-title">{{ $issLabel }}</div>
+                                                    <ul class="bb-toc-list">
+                                                        @foreach($docs as $doc)
+                                                            <li>{{ $doc['title'] }}</li>
+                                                        @endforeach
+                                                    </ul>
+                                                @endforeach
+                                            </div>
+                                        @endif
+                                    </div>
                                 @empty
                                     <p class="text-muted mb-0 text-center py-3">{{ __('No volumes found in this collection.') }}</p>
                                 @endforelse
@@ -189,17 +317,35 @@
                                     <div class="catalog-group mb-3">
                                         <div class="bb-group-header">{{ $volLabel }}</div>
                                         @foreach($issues as $iss)
-                                            <label class="bb-item-card catalog-item ml-2" data-search="{{ strtolower($volLabel . ' ' . $iss['issue_label']) }}">
-                                                <span class="d-flex align-items-center" style="color: #222;">
-                                                    <input type="checkbox" class="mr-3 scope-checkbox" data-scope="issue" value="{{ $iss['key'] }}" />
-                                                    <span>
-                                                        <strong style="font-size: 14px;">{{ $iss['issue_label'] }}</strong>
-                                                        <div class="text-muted" style="font-size: 12px;">
-                                                            {{ $iss['document_count'] }} {{ $iss['document_count'] === 1 ? __('article') : __('articles') }}
-                                                        </div>
-                                                    </span>
-                                                </span>
-                                            </label>
+                                            @php
+                                                $issDocs = $catalog['articles_hierarchy'][$volLabel][$iss['issue_label']] ?? [];
+                                                $issSearchTitles = array_map(function ($d) { return $d['title']; }, $issDocs);
+                                            @endphp
+                                            <div class="bb-toc-wrapper catalog-item ml-2" data-display="block" data-search="{{ strtolower($volLabel . ' ' . $iss['issue_label'] . ' ' . implode(' ', $issSearchTitles)) }}">
+                                                <div class="bb-toc-header">
+                                                    <label class="mb-0 d-flex align-items-center" style="cursor: pointer; color: #222; flex: 1;">
+                                                        <input type="checkbox" class="mr-3 scope-checkbox" data-scope="issue" value="{{ $iss['key'] }}" />
+                                                        <span>
+                                                            <strong style="font-size: 14px;">{{ $iss['issue_label'] }}</strong>
+                                                            <div class="text-muted" style="font-size: 12px;">
+                                                                {{ $iss['document_count'] }} {{ $iss['document_count'] === 1 ? __('article') : __('articles') }}
+                                                            </div>
+                                                        </span>
+                                                    </label>
+                                                    @if(!empty($issDocs))
+                                                        <button type="button" class="bb-toc-toggle">{{ __('Show ToC') }}</button>
+                                                    @endif
+                                                </div>
+                                                @if(!empty($issDocs))
+                                                    <div class="bb-toc-body" style="display: none;">
+                                                        <ul class="bb-toc-list">
+                                                            @foreach($issDocs as $doc)
+                                                                <li>{{ $doc['title'] }}</li>
+                                                            @endforeach
+                                                        </ul>
+                                                    </div>
+                                                @endif
+                                            </div>
                                         @endforeach
                                     </div>
                                 @empty
@@ -235,40 +381,24 @@
                         {{-- Hidden container populated with active tab's selected items on submit --}}
                         <div id="selected-items-inputs"></div>
 
-                        {{-- Summary & Subscriber Checkout --}}
+                        {{-- Summary & Checkout --}}
                         <div class="bb-checkout-card">
-                            <div class="row text-center text-md-left mb-3 pb-3" style="border-bottom: 1px solid #e5e7eb;">
-                                <div class="col-md-4 mb-2 mb-md-0">
+                            <div class="row align-items-center">
+                                <div class="col-md-3 mb-2 mb-md-0">
                                     <div class="text-muted" style="font-size: 12px;">{{ __('Selected Items') }}</div>
                                     <div style="font-size: 18px; font-weight: 700; color: #222;" id="summary-count">0</div>
                                 </div>
-                                <div class="col-md-4 mb-2 mb-md-0">
+                                <div class="col-md-3 mb-2 mb-md-0">
                                     <div class="text-muted" style="font-size: 12px;">{{ __('Access Validity') }}</div>
                                     <div style="font-size: 18px; font-weight: 700; color: #222;" id="summary-validity">-</div>
                                 </div>
-                                <div class="col-md-4">
-                                    <div class="text-muted" style="font-size: 12px;">{{ __('Total Amount (INR)') }}</div>
-                                    <div style="font-size: 20px; font-weight: 700; color: #9c27b0;">&#8377;<span id="summary-total">0.00</span></div>
+                                <div class="col-md-3 mb-2 mb-md-0">
+                                    <div class="text-muted" style="font-size: 12px;">{{ __('Total Amount') }} (<span id="summary-currency">INR</span>)</div>
+                                    <div style="font-size: 20px; font-weight: 700; color: #9c27b0;"><span id="summary-symbol">&#8377;</span><span id="summary-total">0.00</span></div>
                                 </div>
-                            </div>
-
-                            <div class="row">
-                                <div class="col-md-4 mb-2">
-                                    <label for="name" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('Name') }}</label>
-                                    <input type="text" name="name" id="name" class="form-control" value="{{ old('name', optional(auth()->user())->name) }}" required />
+                                <div class="col-md-3 text-md-right">
+                                    <button type="submit" id="proceed-pay-btn" class="btn btn-primary" disabled>{{ __('Proceed to Pay') }}</button>
                                 </div>
-                                <div class="col-md-4 mb-2">
-                                    <label for="email" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('Email') }}</label>
-                                    <input type="email" name="email" id="email" class="form-control" value="{{ old('email', optional(auth()->user())->email) }}" required />
-                                </div>
-                                <div class="col-md-4 mb-2">
-                                    <label for="mobile" style="color: #333; font-weight: 600; font-size: 13px;">{{ __('Mobile No.') }}</label>
-                                    <input type="text" name="mobile" id="mobile" class="form-control" value="{{ old('mobile') }}" placeholder="{{ __('e.g. 9876543210') }}" required />
-                                </div>
-                            </div>
-
-                            <div class="mt-3 d-flex justify-content-end">
-                                <button type="submit" id="proceed-pay-btn" class="btn btn-primary" disabled>{{ __('Proceed to Pay') }}</button>
                             </div>
                         </div>
                     </form>
@@ -283,10 +413,13 @@
     var pricingByType = @json($pricingByCustomerType);
     var activeScope = document.getElementById('purchase_scope').value || 'volume';
     var customerTypeEl = document.getElementById('customer_type');
+    var countryEl = document.getElementById('country');
     var searchEl = document.getElementById('catalog-search');
     var selectedInputsEl = document.getElementById('selected-items-inputs');
     var summaryCountEl = document.getElementById('summary-count');
     var summaryValidityEl = document.getElementById('summary-validity');
+    var summaryCurrencyEl = document.getElementById('summary-currency');
+    var summarySymbolEl = document.getElementById('summary-symbol');
     var summaryTotalEl = document.getElementById('summary-total');
     var proceedBtnEl = document.getElementById('proceed-pay-btn');
     var notConfiguredAlertEl = document.getElementById('scope-not-configured-alert');
@@ -310,12 +443,33 @@
         return (pricingByType[cType] && pricingByType[cType][scope]) ? pricingByType[cType][scope] : null;
     }
 
+    function isIndiaSelected() {
+        var c = (countryEl ? countryEl.value : 'India') || 'India';
+        return c.trim().toLowerCase() === 'india';
+    }
+
+    function planUnitAmount(plan) {
+        if (!plan) return null;
+        if (isIndiaSelected()) {
+            return Number(plan.amount);
+        }
+        return (plan.usd_amount !== null && Number(plan.usd_amount) > 0) ? Number(plan.usd_amount) : null;
+    }
+
     function updateRatesUI() {
         var activePlan = currentPlan(activeScope);
+        var isIndia = isIndiaSelected();
+        var symbol = isIndia ? '₹' : '$';
+        var unitAmt = planUnitAmount(activePlan);
+
         activeScopeHintEl.textContent = scopeHints[activeScope] || '';
-        activeScopeRateEl.textContent = activePlan
-            ? ('₹' + Number(activePlan.amount).toFixed(2) + ' / ' + scopeUnitNames[activeScope])
-            : 'Rate not configured';
+        if (!activePlan) {
+            activeScopeRateEl.textContent = 'Rate not configured';
+        } else if (unitAmt === null) {
+            activeScopeRateEl.textContent = 'USD price not configured';
+        } else {
+            activeScopeRateEl.textContent = symbol + unitAmt.toFixed(2) + ' / ' + scopeUnitNames[activeScope];
+        }
     }
 
     function updateSummary() {
@@ -324,7 +478,7 @@
             document.querySelectorAll('.scope-checkbox[data-scope="' + activeScope + '"]:checked')
         );
 
-        document.querySelectorAll('.bb-item-card').forEach(function(card) {
+        document.querySelectorAll('.bb-item-card, .bb-toc-wrapper').forEach(function(card) {
             var cb = card.querySelector('.scope-checkbox');
             card.classList.toggle('is-selected', !!(cb && cb.checked));
         });
@@ -341,9 +495,14 @@
         var count = checked.length;
         summaryCountEl.textContent = count;
 
-        if (plan) {
+        var isIndia = isIndiaSelected();
+        var unitAmt = planUnitAmount(plan);
+        summaryCurrencyEl.textContent = isIndia ? 'INR' : 'USD';
+        summarySymbolEl.textContent = isIndia ? '₹' : '$';
+
+        if (plan && unitAmt !== null) {
             notConfiguredAlertEl.classList.add('d-none');
-            var total = Number(plan.amount) * count;
+            var total = unitAmt * count;
             summaryTotalEl.textContent = total.toFixed(2);
             summaryValidityEl.textContent = plan.validity_days === null ? 'Lifetime' : (plan.validity_days + ' days');
             proceedBtnEl.disabled = count === 0;
@@ -380,7 +539,8 @@
         activePane.querySelectorAll('.catalog-item').forEach(function(item) {
             var hay = item.getAttribute('data-search') || '';
             var match = q === '' || hay.indexOf(q) !== -1;
-            item.style.display = match ? 'flex' : 'none';
+            var visibleDisplay = item.getAttribute('data-display') || 'flex';
+            item.style.display = match ? visibleDisplay : 'none';
         });
 
         activePane.querySelectorAll('.catalog-subgroup').forEach(function(sub) {
@@ -415,6 +575,32 @@
     customerTypeEl.addEventListener('change', function() {
         updateRatesUI();
         updateSummary();
+    });
+
+    if (countryEl) {
+        countryEl.addEventListener('change', function() {
+            updateRatesUI();
+            updateSummary();
+        });
+        if (window.jQuery) {
+            window.jQuery(countryEl).on('change', function() {
+                updateRatesUI();
+                updateSummary();
+            });
+        }
+    }
+
+    document.querySelectorAll('.bb-toc-toggle').forEach(function(btn) {
+        btn.addEventListener('click', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            var wrapper = this.closest('.bb-toc-wrapper');
+            var body = wrapper ? wrapper.querySelector('.bb-toc-body') : null;
+            if (!body) return;
+            var isHidden = body.style.display === 'none';
+            body.style.display = isHidden ? '' : 'none';
+            this.textContent = isHidden ? 'Hide ToC' : 'Show ToC';
+        });
     });
 
     searchEl.addEventListener('input', filterCatalog);

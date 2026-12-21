@@ -992,8 +992,12 @@ use App\UrlSuppression;
                 $planCode = trim((string) ($row['plan_code'] ?? ''));
                 $customerType = trim((string) ($row['customer_type'] ?? ''));
                 $amountRaw = $row['amount'] ?? '';
+                $usdAmountRaw = trim((string) ($row['usd_amount'] ?? ''));
+                $hardcopyAmountRaw = trim((string) ($row['hardcopy_amount'] ?? ''));
                 $validityRaw = $row['validity_days'] ?? '';
-                $isActive = filter_var($row['active'] ?? false, FILTER_VALIDATE_BOOLEAN);
+                $isActive = array_key_exists('active', $row)
+                    ? filter_var($row['active'], FILTER_VALIDATE_BOOLEAN)
+                    : true;
 
                 $rowNumber = is_numeric($index) ? ((int) $index + 1) : 1;
 
@@ -1002,25 +1006,34 @@ use App\UrlSuppression;
                     return redirect()->back()->withInput();
                 }
 
-                if ($planCode === '' || strlen($planCode) > 64) {
-                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Plan code is required (max 64 characters).");
-                    return redirect()->back()->withInput();
-                }
-
-                $codeKey = strtolower($planCode);
-                if (isset($seenPlanCodes[$codeKey])) {
-                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Duplicate plan code '{$planCode}'.");
-                    return redirect()->back()->withInput();
-                }
-                $seenPlanCodes[$codeKey] = true;
-
                 if (!in_array($customerType, \App\Services\CollectionSubscriptionService::SUPPORTED_CUSTOMER_TYPES, true)) {
                     Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Customer type must be Individual or Institutional.");
                     return redirect()->back()->withInput();
                 }
 
+                if ($planCode === '') {
+                    $planCode = strtoupper(preg_replace('/[^A-Za-z0-9]+/', '_', $planName . '_' . $customerType));
+                }
+
+                $codeKey = strtolower($planCode);
+                if (isset($seenPlanCodes[$codeKey])) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Duplicate plan for {$planName} ({$customerType}).");
+                    return redirect()->back()->withInput();
+                }
+                $seenPlanCodes[$codeKey] = true;
+
                 if (!is_numeric($amountRaw) || (float) $amountRaw <= 0) {
                     Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Amount (INR) must be greater than 0.");
+                    return redirect()->back()->withInput();
+                }
+
+                if ($usdAmountRaw !== '' && (!is_numeric($usdAmountRaw) || (float) $usdAmountRaw < 0)) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: USD Price must be 0 or greater.");
+                    return redirect()->back()->withInput();
+                }
+
+                if ($hardcopyAmountRaw !== '' && (!is_numeric($hardcopyAmountRaw) || (float) $hardcopyAmountRaw < 0)) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Hardcopy Price must be 0 or greater.");
                     return redirect()->back()->withInput();
                 }
 
@@ -1041,6 +1054,8 @@ use App\UrlSuppression;
                     'plan_code' => $planCode,
                     'customer_type' => $customerType,
                     'amount' => round((float) $amountRaw, 2),
+                    'usd_amount' => $usdAmountRaw !== '' ? round((float) $usdAmountRaw, 2) : null,
+                    'hardcopy_amount' => $hardcopyAmountRaw !== '' ? round((float) $hardcopyAmountRaw, 2) : null,
                     'validity_days' => $validityDays,
                     'active' => $isActive,
                 ];

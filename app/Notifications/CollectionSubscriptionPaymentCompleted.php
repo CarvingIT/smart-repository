@@ -33,6 +33,7 @@ class CollectionSubscriptionPaymentCompleted extends Notification
             ? $this->subscription->till_date->format('d-m-Y')
             : ($isLifetime ? 'Lifetime' : 'N/A');
 
+        $currency = strtoupper(trim((string) ($payload['currency'] ?? 'INR')));
         $actionLabel = $isItemPurchase ? 'View My Purchases' : 'Open Collection';
         $actionUrl = $isItemPurchase ? url('/my-purchases') : url('/collection/' . $collection->id);
 
@@ -41,7 +42,7 @@ class CollectionSubscriptionPaymentCompleted extends Notification
             ->greeting('Hello ' . ($notifiable->name ?: 'User') . ',')
             ->line('Your payment for ' . $collection->name . ' was recorded successfully.')
             ->line('Challan: ' . $this->subscription->challan)
-            ->line('Amount: ' . number_format((float) $this->subscription->amount, 2))
+            ->line('Amount: ' . $currency . ' ' . number_format((float) $this->subscription->amount, 2))
             ->line('Access is valid until: ' . $validTill)
             ->action($actionLabel, $actionUrl)
             ->line('If you did not expect this message, please contact your administrator.');

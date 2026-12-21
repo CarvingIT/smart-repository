@@ -273,6 +273,31 @@ class CollectionSubscriptionService
         ];
     }
 
+    public function syncUserExtraAttributes(User $user, array $input): void
+    {
+        $postalAddress = trim((string) ($input['postal_address'] ?? ''));
+        $country = trim((string) ($input['country'] ?? ''));
+
+        if ($postalAddress === '' && $country === '') {
+            return;
+        }
+
+        $existing = json_decode((string) ($user->extra_attributes ?? ''), true);
+        if (!is_array($existing)) {
+            $existing = [];
+        }
+
+        if ($postalAddress !== '') {
+            $existing['postal_address'] = $postalAddress;
+        }
+        if ($country !== '') {
+            $existing['country'] = $country;
+        }
+
+        $user->extra_attributes = json_encode($existing);
+        $user->save();
+    }
+
     public function createItemPurchaseSubscription(Collection $collection, array $input, ?User $actor = null): CollectionSubscription
     {
         $config = $this->subscriptionConfig($collection);
@@ -348,7 +373,9 @@ class CollectionSubscriptionService
 
         $selectedDocumentIds = array_values(array_unique(array_map('intval', $selectedDocumentIds)));
         $quantity = count($selectedKeys);
-        $unitAmount = (float) $plan['amount'];
+        $resolvedPricing = $this->resolvePlanCurrencyAndAmount($plan, $input['country'] ?? null);
+        $currency = $resolvedPricing['currency'];
+        $unitAmount = $resolvedPricing['amount'];
         $totalAmount = round($unitAmount * $quantity, 2);
         $tillDate = $plan['validity_days'] === null
             ? null
@@ -358,6 +385,8 @@ class CollectionSubscriptionService
             'name' => $input['name'] ?? null,
             'email' => $input['email'],
             'mobile' => $input['mobile'] ?? null,
+            'postal_address' => $input['postal_address'] ?? null,
+            'country' => $input['country'] ?? null,
             'purchase_scope' => $scope,
             'selected_items' => $selectedKeys,
             'selected_labels' => $resolvedLabels,
@@ -368,7 +397,7 @@ class CollectionSubscriptionService
             'plan_name' => $plan['plan_name'],
             'customer_type' => $plan['customer_type'],
             'validity_days' => $plan['validity_days'],
-            'currency' => 'INR',
+            'currency' => $currency,
         ];
 
         $subscription = new CollectionSubscription();
@@ -382,6 +411,10 @@ class CollectionSubscriptionService
         $subscription->till_date = $tillDate;
         $subscription->payment_payload = json_encode($payload);
         $subscription->save();
+
+        if ($actor) {
+            $this->syncUserExtraAttributes($actor, $input);
+        }
 
         $maxAttempts = 5;
         for ($i = 0; $i < $maxAttempts; $i++) {
@@ -530,6 +563,12 @@ class CollectionSubscriptionService
             $planCode = trim((string) ($planArr['plan_code'] ?? ''));
             $customerType = trim((string) ($planArr['customer_type'] ?? ''));
             $amount = isset($planArr['amount']) ? (float) $planArr['amount'] : 0.0;
+            $usdAmount = isset($planArr['usd_amount']) && $planArr['usd_amount'] !== '' && $planArr['usd_amount'] !== null
+                ? round((float) $planArr['usd_amount'], 2)
+                : null;
+            $hardcopyAmount = isset($planArr['hardcopy_amount']) && $planArr['hardcopy_amount'] !== '' && $planArr['hardcopy_amount'] !== null
+                ? round((float) $planArr['hardcopy_amount'], 2)
+                : null;
             $rawValidity = $planArr['validity_days'] ?? null;
             $isLifetime = ($planName === 'Life Membership') && ($rawValidity === null || $rawValidity === '' || (int) $rawValidity <= 0);
             $validityDays = $isLifetime ? null : max(1, (int) $rawValidity);
@@ -544,6 +583,8 @@ class CollectionSubscriptionService
                 'plan_code' => $planCode,
                 'customer_type' => $customerType,
                 'amount' => round($amount, 2),
+                'usd_amount' => $usdAmount,
+                'hardcopy_amount' => $hardcopyAmount,
                 'validity_days' => $validityDays,
                 'active' => $active,
             ];
@@ -626,7 +667,8 @@ class CollectionSubscriptionService
                 throw new \InvalidArgumentException('Selected subscription plan is invalid or inactive.');
             }
 
-            $amount = (float) $selectedPlan['amount'];
+            $resolvedPricing = $this->resolvePlanCurrencyAndAmount($selectedPlan, $input['country'] ?? null);
+            $amount = $resolvedPricing['amount'];
             $tillDate = $selectedPlan['validity_days'] === null
                 ? null
                 : $this->resolveTillDate($config, (int) $selectedPlan['validity_days']);
@@ -635,7 +677,7 @@ class CollectionSubscriptionService
             $input['plan_name'] = $selectedPlan['plan_name'];
             $input['customer_type'] = $selectedPlan['customer_type'];
             $input['validity_days'] = $selectedPlan['validity_days'];
-            $input['currency'] = 'INR';
+            $input['currency'] = $resolvedPricing['currency'];
         }
 
         $subscription = new CollectionSubscription();
@@ -649,6 +691,10 @@ class CollectionSubscriptionService
         $subscription->till_date = $tillDate;
         $subscription->payment_payload = json_encode($input);
         $subscription->save();
+
+        if ($actor) {
+            $this->syncUserExtraAttributes($actor, $input);
+        }
 
         $maxAttempts = 5;
         for ($i = 0; $i < $maxAttempts; $i++) {
@@ -786,10 +832,14 @@ class CollectionSubscriptionService
     {
         $payload = $this->buildGatewayPayload($subscription, $collection);
 
+        $payloadData = json_decode($subscription->payment_payload ?? '{}', true) ?: [];
+        $address1 = htmlspecialchars(trim((string) ($payloadData['postal_address'] ?? '')));
+        $country = htmlspecialchars(trim((string) ($payloadData['country'] ?? '')));
+
         // Construct the XML required by SPPU
         // AccountID carries the MLC Code as per SPPU OJMS integration document.
         $accountIdXml = $payload['AccountID'] !== '' ? "\n<AccountID>{$payload['AccountID']}</AccountID>" : '';
-        $xmlParam = htmlspecialchars("<Challan>\r\n<ApplicationName>{$payload['ApplicationName']}</ApplicationName>\r\n<ApplicationID>{$payload['ApplicationID']}</ApplicationID>{$accountIdXml}\r\n<ChallanNo>{$payload['ChallanNo']}</ChallanNo>\r\n<FullName>{$payload['FullName']}</FullName>\r\n<MobileNo>{$payload['MobileNo']}</MobileNo>\r\n<EmailID>{$payload['EmailID']}</EmailID>\r\n<Amount>{$payload['Amount']}</Amount>\r\n<Address1></Address1>\r\n<Address2></Address2>\r\n<City></City>\r\n<Pincode></Pincode>\r\n<State></State>\r\n<Country></Country>\r\n<ChallanDate>" . date('Y-m-d\TH:i:s.v') . "</ChallanDate>\r\n<IPAddress>" . (request()->ip() ?? '127.0.0.1') . "</IPAddress>\r\n</Challan>");
+        $xmlParam = htmlspecialchars("<Challan>\r\n<ApplicationName>{$payload['ApplicationName']}</ApplicationName>\r\n<ApplicationID>{$payload['ApplicationID']}</ApplicationID>{$accountIdXml}\r\n<ChallanNo>{$payload['ChallanNo']}</ChallanNo>\r\n<FullName>{$payload['FullName']}</FullName>\r\n<MobileNo>{$payload['MobileNo']}</MobileNo>\r\n<EmailID>{$payload['EmailID']}</EmailID>\r\n<Amount>{$payload['Amount']}</Amount>\r\n<Address1>{$address1}</Address1>\r\n<Address2></Address2>\r\n<City></City>\r\n<Pincode></Pincode>\r\n<State></State>\r\n<Country>{$country}</Country>\r\n<ChallanDate>" . date('Y-m-d\TH:i:s.v') . "</ChallanDate>\r\n<IPAddress>" . (request()->ip() ?? '127.0.0.1') . "</IPAddress>\r\n</Challan>");
 
         $soapEnvelope = '<?xml version="1.0" encoding="utf-8"?>
 <soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
@@ -946,7 +996,7 @@ class CollectionSubscriptionService
 
         // Address info from stored payload or sensible defaults
         $payloadData = json_decode($subscription->payment_payload ?? '{}', true) ?: [];
-        $address = htmlspecialchars($payloadData['address'] ?? '');
+        $address = htmlspecialchars($payloadData['postal_address'] ?? ($payloadData['address'] ?? ''));
         $city = htmlspecialchars($payloadData['city'] ?? 'PUNE');
         $dist = htmlspecialchars($payloadData['dist'] ?? 'PUNE');
         $state = htmlspecialchars($payloadData['state'] ?? 'Maharashtra');
@@ -1119,6 +1169,8 @@ class CollectionSubscriptionService
         $subscription->user_id = $user->id;
         $subscription->save();
 
+        $this->syncUserExtraAttributes($user, $payloadData);
+
         // Item-level purchases (volume, issue, article) grant access only to
         // selected_document_ids via DocumentView middleware, not full-collection VIEW.
         if (empty($payloadData['purchase_scope'])) {
@@ -1174,6 +1226,29 @@ class CollectionSubscriptionService
         $config = $this->subscriptionConfig($collection);
         $name = trim((string) ($config->soap_subscription_application_name ?? ''));
         return $name !== '' ? $name : $collection->name;
+    }
+
+    public function resolvePlanCurrencyAndAmount(array $plan, ?string $country): array
+    {
+        $normalizedCountry = trim((string) $country);
+        $isIndia = $normalizedCountry === '' || strcasecmp($normalizedCountry, 'India') === 0;
+
+        if ($isIndia) {
+            return [
+                'currency' => 'INR',
+                'amount' => round((float) $plan['amount'], 2),
+            ];
+        }
+
+        $usdAmount = $plan['usd_amount'] ?? null;
+        if ($usdAmount === null || (float) $usdAmount <= 0) {
+            throw new \InvalidArgumentException('USD price is not configured for the selected plan.');
+        }
+
+        return [
+            'currency' => 'USD',
+            'amount' => round((float) $usdAmount, 2),
+        ];
     }
 
     protected function subscriptionAmount(object $config): ?float
