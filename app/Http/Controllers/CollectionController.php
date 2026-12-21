@@ -950,6 +950,160 @@ use App\UrlSuppression;
             $col_config['approval_checklist_labels'] = array_values($approvalChecklistLabels);
         }
 
+        $soapSubscriptionKeys = [
+            'soap_subscription_enabled',
+            'soap_subscription_pricing_mode',
+            'soap_subscription_plans',
+            'soap_subscription_volume_field_id',
+            'soap_subscription_issue_field_id',
+            'soap_subscription_item_delivery',
+            'soap_subscription_application_id',
+            'soap_subscription_application_name',
+            'soap_subscription_mlc_code',
+            'soap_subscription_amount',
+            'soap_subscription_process_code',
+            'soap_subscription_valid_days',
+            'soap_subscription_sequence_length',
+            'soap_subscription_challan_template',
+            'soap_subscription_payment_uri',
+            'soap_subscription_reconciliation_uri',
+            'soap_subscription_notification_email',
+            'soap_subscription_finance_uri',
+            'soap_subscription_finance_key',
+            'soap_subscription_college_code',
+            'soap_subscription_college_name',
+            'soap_subscription_acad_year',
+        ];
+
+        if ($collection->type === 'Members Only') {
+            $rawPlans = $request->input('soap_subscription_plans', []);
+            if (!is_array($rawPlans)) {
+                $rawPlans = [];
+            }
+
+            $normalizedPlans = [];
+            $seenPlanCodes = [];
+            foreach ($rawPlans as $index => $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+
+                $planName = trim((string) ($row['plan_name'] ?? ''));
+                $planCode = trim((string) ($row['plan_code'] ?? ''));
+                $customerType = trim((string) ($row['customer_type'] ?? ''));
+                $amountRaw = $row['amount'] ?? '';
+                $usdAmountRaw = trim((string) ($row['usd_amount'] ?? ''));
+                $hardcopyAmountRaw = trim((string) ($row['hardcopy_amount'] ?? ''));
+                $validityRaw = $row['validity_days'] ?? '';
+                $isActive = array_key_exists('active', $row)
+                    ? filter_var($row['active'], FILTER_VALIDATE_BOOLEAN)
+                    : true;
+
+                $rowNumber = is_numeric($index) ? ((int) $index + 1) : 1;
+
+                if (!in_array($planName, \App\Services\CollectionSubscriptionService::SUPPORTED_PLAN_NAMES, true)) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Invalid plan name.");
+                    return redirect()->back()->withInput();
+                }
+
+                if (!in_array($customerType, \App\Services\CollectionSubscriptionService::SUPPORTED_CUSTOMER_TYPES, true)) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Customer type must be Individual or Institutional.");
+                    return redirect()->back()->withInput();
+                }
+
+                if ($planCode === '') {
+                    $planCode = strtoupper(preg_replace('/[^A-Za-z0-9]+/', '_', $planName . '_' . $customerType));
+                }
+
+                $codeKey = strtolower($planCode);
+                if (isset($seenPlanCodes[$codeKey])) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Duplicate plan for {$planName} ({$customerType}).");
+                    return redirect()->back()->withInput();
+                }
+                $seenPlanCodes[$codeKey] = true;
+
+                if (!is_numeric($amountRaw) || (float) $amountRaw <= 0) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Amount (INR) must be greater than 0.");
+                    return redirect()->back()->withInput();
+                }
+
+                if ($usdAmountRaw !== '' && (!is_numeric($usdAmountRaw) || (float) $usdAmountRaw < 0)) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: USD Price must be 0 or greater.");
+                    return redirect()->back()->withInput();
+                }
+
+                if ($hardcopyAmountRaw !== '' && (!is_numeric($hardcopyAmountRaw) || (float) $hardcopyAmountRaw < 0)) {
+                    Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Hardcopy Price must be 0 or greater.");
+                    return redirect()->back()->withInput();
+                }
+
+                $validityDays = null;
+                $validityTrimmed = trim((string) $validityRaw);
+                if ($planName === 'Life Membership' && $validityTrimmed === '') {
+                    $validityDays = null;
+                } else {
+                    if (!is_numeric($validityRaw) || (int) $validityRaw < 1) {
+                        Session::flash('alert-danger', "Subscription plan #{$rowNumber}: Validity in days must be at least 1.");
+                        return redirect()->back()->withInput();
+                    }
+                    $validityDays = (int) $validityRaw;
+                }
+
+                $normalizedPlans[] = [
+                    'plan_name' => $planName,
+                    'plan_code' => $planCode,
+                    'customer_type' => $customerType,
+                    'amount' => round((float) $amountRaw, 2),
+                    'usd_amount' => $usdAmountRaw !== '' ? round((float) $usdAmountRaw, 2) : null,
+                    'hardcopy_amount' => $hardcopyAmountRaw !== '' ? round((float) $hardcopyAmountRaw, 2) : null,
+                    'validity_days' => $validityDays,
+                    'active' => $isActive,
+                ];
+            }
+
+            $soapEnabled = $request->boolean('soap_subscription_enabled') ? 1 : 0;
+            $activePlansCount = count(array_filter($normalizedPlans, function ($plan) {
+                return !empty($plan['active']);
+            }));
+            $pricingMode = $activePlansCount > 0
+                ? \App\Services\CollectionSubscriptionService::PRICING_MODE_PLAN_BASED
+                : \App\Services\CollectionSubscriptionService::PRICING_MODE_FIXED;
+
+            $col_config['soap_subscription_enabled'] = $soapEnabled;
+            $col_config['soap_subscription_pricing_mode'] = $pricingMode;
+            $col_config['soap_subscription_plans'] = $normalizedPlans;
+            $col_config['soap_subscription_volume_field_id'] = trim((string) $request->input('soap_subscription_volume_field_id', ''));
+            $col_config['soap_subscription_issue_field_id'] = trim((string) $request->input('soap_subscription_issue_field_id', ''));
+            $itemDelivery = trim((string) $request->input('soap_subscription_item_delivery', 'read_only'));
+            $col_config['soap_subscription_item_delivery'] = in_array($itemDelivery, ['read_only', 'download'], true) ? $itemDelivery : 'read_only';
+            $col_config['soap_subscription_application_id'] = trim((string) $request->input('soap_subscription_application_id', ''));
+            $col_config['soap_subscription_application_name'] = trim((string) $request->input('soap_subscription_application_name', ''));
+            $col_config['soap_subscription_mlc_code'] = trim((string) $request->input('soap_subscription_mlc_code', ''));
+            $col_config['soap_subscription_amount'] = trim((string) $request->input('soap_subscription_amount', ''));
+            $col_config['soap_subscription_process_code'] = trim((string) $request->input('soap_subscription_process_code', ''));
+            $col_config['soap_subscription_valid_days'] = (int) $request->input('soap_subscription_valid_days', 365);
+            $col_config['soap_subscription_sequence_length'] = (int) $request->input('soap_subscription_sequence_length', 5);
+            $col_config['soap_subscription_challan_template'] = trim((string) $request->input('soap_subscription_challan_template', ''));
+            $col_config['soap_subscription_payment_uri'] = trim((string) $request->input('soap_subscription_payment_uri', ''));
+            $col_config['soap_subscription_reconciliation_uri'] = trim((string) $request->input('soap_subscription_reconciliation_uri', ''));
+            $col_config['soap_subscription_notification_email'] = trim((string) $request->input('soap_subscription_notification_email', ''));
+            $col_config['soap_subscription_finance_uri'] = trim((string) $request->input('soap_subscription_finance_uri', ''));
+            $col_config['soap_subscription_finance_key'] = trim((string) $request->input('soap_subscription_finance_key', ''));
+            $col_config['soap_subscription_college_code'] = trim((string) $request->input('soap_subscription_college_code', ''));
+            $col_config['soap_subscription_college_name'] = trim((string) $request->input('soap_subscription_college_name', ''));
+            $col_config['soap_subscription_acad_year'] = trim((string) $request->input('soap_subscription_acad_year', ''));
+
+            foreach ($soapSubscriptionKeys as $key) {
+                if (!array_key_exists($key, $col_config) || $col_config[$key] === '' || ($key === 'soap_subscription_plans' && empty($col_config[$key]))) {
+                    unset($col_config[$key]);
+                }
+            }
+        } else {
+            foreach ($soapSubscriptionKeys as $key) {
+                unset($col_config[$key]);
+            }
+        }
+
 		$collection->column_config = json_encode($col_config);
 		$collection->save();
 

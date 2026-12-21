@@ -28,11 +28,18 @@ class DocumentView
         $document = \App\Document::find($request->document_id);
 		$user = $request->user();
 
-        if($document->collection->type != 'Public' 
-            && !($user && $user->hasPermission($document->collection->id, 'VIEW'))
-			&& $document->created_by != @$user->id
-		){
-	    abort(403, 'Forbidden');
+        $hasCollectionView = ($user && $user->hasPermission($document->collection->id, 'VIEW'))
+            || $document->created_by == @$user->id;
+
+        if($document->collection->type != 'Public' && !$hasCollectionView) {
+            $subscriptionService = app(\App\Services\CollectionSubscriptionService::class);
+            if ($subscriptionService->userHasDocumentAccess($user, $document)) {
+                if ($subscriptionService->isReadOnlyItemAccess($document->collection)) {
+                    $request->attributes->set('item_read_only', true);
+                }
+            } else {
+                abort(403, 'Forbidden');
+            }
         }
 	}
         return $next($request);
