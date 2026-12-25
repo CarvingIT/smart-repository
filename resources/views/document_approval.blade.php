@@ -111,6 +111,11 @@ $(document).ready(function() {
                 </div>
             </div>
             <div class="card-body">
+                @if(!empty($stage['assigned_user_names']))
+                    <div class="text-info" style="margin-bottom: 8px; font-size: 13px;">
+                        <strong>{{ __('Assigned to') }}:</strong> {{ implode(', ', $stage['assigned_user_names']) }}
+                    </div>
+                @endif
                 @if(!empty($stage['approval']) && !empty($stage['approval']->approver))
                     <div class="text-muted" style="margin-bottom: 8px;">Updated by {{ $stage['approval']->approver->name }}</div>
                 @endif
@@ -171,6 +176,25 @@ $(document).ready(function() {
            </select>
            </div>
         </div>
+        @if(!empty($next_stage_users) && $next_stage_users->count() > 1)
+        <div class="form-group row">
+           <div class="col-md-3">
+               <label for="next_approver_user_ids" class="col-md-12 col-form-label text-md-right">{{ __('Assign') }} {{ $next_stage_role_name }}</label>
+           </div>
+           <div class="col-md-9">
+               <select id="next_approver_user_ids" name="next_approver_user_ids[]" class="selectpicker" multiple data-live-search="true" data-actions-box="true" title="{{ __('All users in role (default workflow)') }}">
+                   @foreach($next_stage_users as $candidateUser)
+                       <option value="{{ $candidateUser->id }}" @if(in_array($candidateUser->id, (array) old('next_approver_user_ids', []))) selected @endif>
+                           {{ $candidateUser->name }} ({{ $candidateUser->email }})
+                       </option>
+                   @endforeach
+               </select>
+               <small class="form-text text-muted">
+                   {{ __('Optional: Select one or more specific users for the next stage. Leave blank to notify all users with this role (normal workflow).') }}
+               </small>
+           </div>
+        </div>
+        @endif
         <div class="form-group row">
            <div class="col-md-3">
            <label for="approved" class="col-md-12 col-form-label text-md-right">Comments</label>

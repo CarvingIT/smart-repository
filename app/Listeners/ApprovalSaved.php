@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Notification;
 use App\Notifications\ApprovalSaved as ApprovalSavedNotification;
 use App\Document;
 use App\Services\UserAlertService;
+use App\User;
 
 class ApprovalSaved
 {
@@ -33,7 +34,13 @@ class ApprovalSaved
         // for now, send only if approvable is App\Document
         $approvable = $event->approval->approvable;
         if($approvable instanceof Document){
-            $notifiable = $event->approval->approver_role;
+            $assignedIds = array_values(array_unique(array_filter(array_map('intval', (array) ($event->approval->assigned_user_ids ?? [])))));
+
+            if (!empty($assignedIds)) {
+                $notifiable = User::whereIn('id', $assignedIds)->whereNull('deleted_at')->get();
+            } else {
+                $notifiable = $event->approval->approver_role;
+            }
 
 		    try{
 		    	Notification::send($notifiable, new ApprovalSavedNotification($event->approval));
@@ -48,17 +55,23 @@ class ApprovalSaved
                     $alertTitle = 'Approval required';
                     $alertMessage = 'Document "'.$approvable->title.'" is awaiting your approval.';
                     $alertUrl = '/document/'.$approvable->id.'/approval';
-                    $alertService->createForRole(
-                        (int) $event->approval->approved_by_role,
-                        $alertTitle,
-                        $alertMessage,
-                        $alertUrl,
-                        [
-                            'type' => 'approval',
-                            'approvable_type' => 'document',
-                            'approvable_id' => $approvable->id,
-                        ]
-                    );
+                    $alertContext = [
+                        'type' => 'approval',
+                        'approvable_type' => 'document',
+                        'approvable_id' => $approvable->id,
+                    ];
+
+                    if (!empty($assignedIds)) {
+                        $alertService->createForUsers($assignedIds, $alertTitle, $alertMessage, $alertUrl, $alertContext);
+                    } else {
+                        $alertService->createForRole(
+                            (int) $event->approval->approved_by_role,
+                            $alertTitle,
+                            $alertMessage,
+                            $alertUrl,
+                            $alertContext
+                        );
+                    }
                 }
                 catch(\Exception $e){
                     Log::warning('Unable to create approval alert: '.$e->getMessage());
