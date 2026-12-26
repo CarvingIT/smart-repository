@@ -1,33 +1,6 @@
 @extends('layouts.app',['class'=> 'off-canvas-sidebar'])
 @push('js')
 {{-- Bootstrap 4 is already loaded by layout, do NOT load Bootstrap 5 here (causes dropdown conflict) --}}
-
-<link rel="stylesheet" href="/build/assets/css/dataTables.dataTables.min.css" />
-<link rel="stylesheet" href="/build/assets/css/jquery-ui.min.css" />
-<script src="/build/assets/js/jquery.min.js"></script>
-<script src="/build/assets/js/dataTables..js"></script>
-<script src="/build/assets/js/jquery-ui.min.js"></script>
-
-<script type="text/javascript">
-$(document).ready(function() {
-        $("#approvals").DataTable(
-                {
-                stateSave:true,
-                "scrollX": true,
-                columnDefs: [
-                        { width: '20%', targets: 0 },
-            { "orderable": false, targets: 3 }
-                ],
-                "lengthMenu": [ 100, 500, 1000 ],
-        "pageLength": 100
-                }
-        );
-// New code to retain search value
-// Restore state
-});
-
-</script>
-
 @endpush
 @section('content')
 <div class="container">
@@ -89,6 +62,11 @@ $(document).ready(function() {
                 <h5 style="margin-top: 15px;">Approval Workflow</h5>
             </div>
         </div>
+        @endif
+        @if(empty($current_approval))
+        <div class="alert alert-warning" style="margin-top: 10px; margin-bottom: 15px;">No pending approval found for your role.</div>
+        @endif
+        @if(!empty($approval_workflow_stages))
         @foreach($approval_workflow_stages as $stageIndex => $stage)
         <div class="card mb-3 @if(!empty($stage['is_current'])) border border-primary @endif">
             <div class="card-header d-flex justify-content-between align-items-center">
@@ -116,8 +94,29 @@ $(document).ready(function() {
                         <strong>{{ __('Assigned to') }}:</strong> {{ implode(', ', $stage['assigned_user_names']) }}
                     </div>
                 @endif
-                @if(!empty($stage['approval']) && !empty($stage['approval']->approver))
-                    <div class="text-muted" style="margin-bottom: 8px;">Updated by {{ $stage['approval']->approver->name }}</div>
+                @if(!empty($stage['approval']) && (!is_null($stage['approval']->approval_status) || !empty($stage['approval']->approver) || !empty($stage['approval']->comments)))
+                    @php
+                        $stageApproval = $stage['approval'];
+                        $actionByLabel = $stageApproval->approval_status === 1
+                            ? __('Approved by')
+                            : ($stageApproval->approval_status === 0 ? __('Rejected by') : __('Updated by'));
+                        $actionTimestamp = $stageApproval->updated_at ?? $stageApproval->created_at;
+                    @endphp
+                    <div class="mb-2 p-2 rounded" style="background-color: #f8f9fa; font-size: 13px; color: #000;">
+                        @if(!empty($stageApproval->approver) || !empty($actionTimestamp))
+                            <div class="d-flex align-items-center flex-wrap">
+                                @if(!empty($stageApproval->approver))
+                                    <div class="mr-3"><strong>{{ $actionByLabel }}:</strong> <span class="text-muted">{{ $stageApproval->approver->name }}</span></div>
+                                @endif
+                                @if(!empty($actionTimestamp))
+                                    <div><strong>{{ __('Date & Time') }}:</strong> <span class="text-muted">{{ $actionTimestamp }}</span></div>
+                                @endif
+                            </div>
+                        @endif
+                        @if(!empty($stageApproval->comments))
+                            <div><strong>{{ __('Comments') }}:</strong> <span class="text-muted">{!! nl2br(e($stageApproval->comments)) !!}</span></div>
+                        @endif
+                    </div>
                 @endif
                 @if(empty($stage['labels']))
                     <div class="text-muted">No checklist configured for this stage.</div>
@@ -209,38 +208,8 @@ $(document).ready(function() {
                 <button type="submit" class="btn btn-primary"> Save </button>
             </div>
         </div>
-        @else
-        <div class="alert alert-warning" style="margin-top: 15px;">No pending approval found for your role.</div>
         @endif
 </form>
-
-		<div class="table-responsive">
-        <table id="approvals" class="display" style="width:100%;">
-                        <thead class="text-primary">
-                            <tr>
-                            <th>Timestamp</th>
-                            <th>User</th>
-                            <th>Approval Status</th>
-                            <th>Comments</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-			@php
-			$doc_approvals = $document->approvals->sortByDesc('created_at');
-			@endphp
-            @foreach ($doc_approvals as $d_a)
-			<tr>
-			<td>{{ $d_a->created_at }}</td>
-			<td>{{ @$d_a->approver->name }}</td>
-            <td>@if($d_a->approval_status === 1) {{ __('Approved') }} @elseif ($d_a->approval_status === 0) {{ __('Rejected') }} @else {{ 'Awaiting approval' }} @endif</td>
-			<td>{!! $d_a->comments !!}</td>
-			</tr>
-			@endforeach
-			</tbody>
-		</table>
-		</div>
-
-
                 </div>
             </div>
         </div>
